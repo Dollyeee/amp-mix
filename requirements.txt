@@ -1,0 +1,9 @@
+sounddevice>=0.4.7
+soundfile
+numpy
+comtypes
+pycaw
+psutil
+pystray
+pillow
+pywebview

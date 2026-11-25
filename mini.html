@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>AMP//MIC mini</title>
+<style>
+:root{
+  --fundo:#07080d; --painel:#0e1018; --campo:#141725; --borda:#2a2f45;
+  --neon:#9d6bff; --sec:#00f0ff; --texto:#e8eefa; --fraco:#6f7c95; --ruim:#ff3358; --alerta:#fcee0a;
+  --neon-10:color-mix(in srgb,var(--neon) 10%,transparent);
+  --neon-25:color-mix(in srgb,var(--neon) 25%,transparent);
+  --neon-50:color-mix(in srgb,var(--neon) 50%,transparent);
+  --mono:"Cascadia Mono",Consolas,monospace; --disp:Bahnschrift,"Segoe UI",sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{background:var(--fundo);color:var(--texto);font:12.5px/1.3 "Segoe UI Variable Text","Segoe UI",sans-serif;overflow:hidden;
+  user-select:none;-webkit-user-select:none;cursor:default;display:flex;flex-direction:column;
+  border:1px solid var(--neon-50);box-shadow:inset 0 0 40px var(--neon-10)}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;outline:0}
+.ic{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none;display:block}
+header{display:flex;align-items:center;gap:8px;padding:11px 12px 9px;border-bottom:1px solid var(--borda);
+  background:linear-gradient(180deg,color-mix(in srgb,var(--painel) 85%,var(--neon)),var(--painel))}
+header b{font:700 15px var(--disp);letter-spacing:.5px}
+header b i{font-style:normal;color:var(--neon)} header b u{text-decoration:none;color:var(--sec)}
+header span{flex:1}
+.bt{height:26px;padding:0 8px;display:inline-flex;align-items:center;gap:6px;border:1px solid var(--borda);border-radius:6px;color:var(--fraco);
+  font:700 9px var(--mono);letter-spacing:1px;transition:all .18s}
+.bt:hover{color:#fff;border-color:var(--neon-50);background:var(--neon-10)}
+.bt.on{color:#fff;border-color:var(--neon);background:var(--neon-25)}
+.bt.ruim{color:var(--ruim);border-color:color-mix(in srgb,var(--ruim) 60%,transparent);background:color-mix(in srgb,var(--ruim) 14%,transparent)}
+.bt.q{width:26px;padding:0;justify-content:center}
+main{flex:1;min-height:0;overflow-y:auto;padding:10px 12px 12px;display:flex;flex-direction:column;gap:10px}
+::-webkit-scrollbar{width:7px}
+::-webkit-scrollbar-thumb{background:var(--borda);border-radius:8px}
+.tit{font:700 9px var(--mono);letter-spacing:1.6px;color:color-mix(in srgb,var(--neon) 75%,#fff);margin-bottom:6px;display:flex;align-items:center;gap:6px}
+.tit::before{content:"";width:10px;height:2px;background:var(--neon);box-shadow:0 0 8px var(--neon)}
+#saidas{display:flex;flex-direction:column;gap:4px}
+.disp{display:flex;align-items:center;gap:8px;padding:6px 9px;border:1px solid var(--borda);border-radius:6px;color:var(--fraco);text-align:left;
+  background:color-mix(in srgb,var(--campo) 55%,transparent);transition:all .18s}
+.disp:hover{color:#fff;border-color:var(--neon-50)}
+.disp .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.disp.atual{color:#fff;border-color:var(--neon);background:linear-gradient(135deg,var(--neon-25),var(--neon-10));box-shadow:0 0 14px var(--neon-25)}
+.disp.atual .ic{color:var(--sec);filter:drop-shadow(0 0 5px var(--sec))}
+.linha{display:grid;grid-template-columns:26px minmax(0,1fr) 36px 26px;align-items:center;column-gap:8px;padding:5px 0}
+.linha .ico{width:26px;height:26px;border-radius:6px;display:grid;place-items:center;border:1px solid var(--borda);background:var(--campo);font:700 12px var(--disp);color:var(--neon)}
+.linha .ico img{width:18px;height:18px}
+.linha .meio{min-width:0}
+.linha .nm{font:600 12px var(--disp);letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.linha.mudo .nm{color:var(--fraco)}
+.linha .pc{font:700 10px var(--mono);text-align:right;font-variant-numeric:tabular-nums}
+.barra{position:relative;height:16px;touch-action:none;cursor:pointer}
+.barra .tr{position:absolute;left:0;right:0;top:5px;height:6px;border-radius:2px;overflow:hidden;background:color-mix(in srgb,var(--borda) 55%,transparent)}
+.barra .pr{position:absolute;inset:0;transform-origin:left;background:linear-gradient(90deg,var(--neon),var(--sec));box-shadow:0 0 8px var(--neon-50)}
+.barra .tr::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(90deg,transparent 0 5px,var(--painel) 5px 7px)}
+.barra .nv{position:absolute;left:0;right:0;top:13px;height:2px;background:var(--sec);transform-origin:left;transform:scaleX(0);box-shadow:0 0 6px var(--sec)}
+.barra .pg{position:absolute;top:0;width:4px;height:16px;margin-left:-2px;border-radius:2px;background:#fff;box-shadow:0 0 8px #fff,0 0 12px var(--sec)}
+.linha.mudo .barra .pr{background:var(--fraco);box-shadow:none}
+.sep{height:1px;background:var(--borda);flex:none}
+.vazio{padding:14px 0;text-align:center;color:var(--fraco);font:600 10px var(--mono)}
+</style>
+</head>
+<body>
+<header>
+  <b><i>AMP</i><u>//</u>MIC</b><span></span>
+  <button class="bt" id="mic" title="Mutar / desmutar o microfone"></button>
+  <button class="bt" id="teto" title="Teto de volume: abaixa na hora quem passar do limite">TETO</button>
+  <button class="bt q" id="abrir" title="Abrir a janela completa"><svg class="ic" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8 8M10 20H4v-6M4 20l8-8"/></svg></button>
+</header>
+<main>
+  <div><div class="tit">SOM DO PC SAI EM</div><div id="saidas"></div></div>
+  <div class="sep"></div>
+  <div><div class="tit">VOLUMES</div><div id="faixas"></div></div>
+</main>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const limite = (v, a, b) => Math.min(b, Math.max(a, v));
+const I = p => `<svg class="ic" viewBox="0 0 24 24">${p}</svg>`;
+const ICONES = {
+  fone: I('<path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H5a1 1 0 0 1-1-1zM20 14h-3v6h2a1 1 0 0 0 1-1z"/>'),
+  tela: I('<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/>'),
+  caixa: I('<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>'),
+  mudo: I('<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5zM15.5 9.5l5 5M20.5 9.5l-5 5"/>'),
+  mic: I('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/>'),
+};
+let api = null, S = null, Q = {};
+const c = (acao, ...args) => api.c(acao, args);
+const paraDb = v => v > 1e-6 ? 20 * Math.log10(v) : -120;
+function tipoDisp(nome){
+  const n = nome.toLowerCase();
+  if (/fone|headset|headphone|earphone|chat|controller/.test(n)) return "fone";
+  if (/nvidia high|hdmi|tv|monitor|display|digital/.test(n)) return "tela";
+  return "caixa";
+}
+function limitar(fn, ms){
+  let ultimo = 0, pend = null, timer = null;
+  return (...a) => {
+    const agora = performance.now();
+    if (agora - ultimo >= ms){ ultimo = agora; fn(...a); }
+    else { pend = a; clearTimeout(timer); timer = setTimeout(() => { ultimo = performance.now(); fn(...pend); }, ms - (agora - ultimo)); }
+  };
+}
+async function agir(p){ try { await p; } catch (e) {} await sincronizar(); }
+
+const linhas = new Map(), icones = {}; let pedindo = false;
+function criarLinha(chave, nome, sistema){
+  const el = document.createElement("div"); el.className = "linha";
+  el.innerHTML = `<div class="ico"></div><div class="meio"><div class="nm"></div><div class="barra"><div class="tr"><div class="pr"></div></div><div class="nv"></div><div class="pg"></div></div></div><div class="pc"></div><button class="bt q mu"></button>`;
+  const q = s => el.querySelector(s);
+  const d = { el, chave, v: 1, nivel: 0, arrastando: false, mudo: false, ico: q(".ico"), nm: q(".nm"), barra: q(".barra"), pr: q(".pr"), nv: q(".nv"), pg: q(".pg"), pc: q(".pc"), mu: q(".mu") };
+  d.ico.innerHTML = chave === "~mestre" ? ICONES.caixa : ""; if (chave !== "~mestre") d.ico.textContent = sistema ? "♪" : nome.slice(0, 1).toUpperCase();
+  const mestre = chave === "~mestre";
+  const enviar = limitar(v => mestre ? c("mestre", "vol", v) : c("faixa_volume", chave, v), 45);
+  d.pintar = () => { d.pr.style.transform = `scaleX(${d.v})`; d.pg.style.left = (d.v * 100) + "%"; d.pc.textContent = Math.round(d.v * 100) + "%"; };
+  const por = v => { d.v = Math.round(limite(v, 0, 1) * 100) / 100; d.pintar(); enviar(d.v); };
+  const mover = e => { const r = d.barra.getBoundingClientRect(); por((e.clientX - r.left) / r.width); };
+  const solta = () => { if (d.arrastando) setTimeout(() => { d.arrastando = false; }, 400); };
+  d.barra.addEventListener("pointerdown", e => { d.arrastando = true; d.barra.setPointerCapture(e.pointerId); mover(e); });
+  d.barra.addEventListener("pointermove", e => { if (d.arrastando && e.buttons) mover(e); });
+  d.barra.addEventListener("pointerup", solta); d.barra.addEventListener("pointercancel", solta);
+  el.addEventListener("wheel", e => { e.preventDefault(); d.arrastando = true; por(d.v + (e.deltaY < 0 ? .02 : -.02)); solta(); }, { passive: false });
+  d.mu.onclick = () => agir(mestre ? c("mestre", "mudo") : c("faixa_mudo", chave));
+  return d;
+}
+function porLinha(cont, anterior, chave, nome, vol, mudo, sistema){
+  let d = linhas.get(chave);
+  if (!d){ d = criarLinha(chave, nome, sistema); linhas.set(chave, d); }
+  if (d.nm.textContent !== nome) d.nm.textContent = nome;
+  d.mudo = mudo; d.el.classList.toggle("mudo", mudo);
+  d.mu.innerHTML = mudo ? ICONES.mudo : ICONES.caixa; d.mu.classList.toggle("ruim", mudo);
+  if (!d.arrastando){ d.v = vol; d.pintar(); }
+  if (icones[chave] && !d.ico.querySelector("img")){ d.ico.textContent = ""; const im = new Image(); im.src = icones[chave]; d.ico.appendChild(im); }
+  const esperado = anterior ? anterior.nextElementSibling : cont.firstElementChild;
+  if (esperado !== d.el) cont.insertBefore(d.el, esperado);
+  return d.el;
+}
+let assinSaidas = "";
+function aplicar(){
+  const t = S.tema, r = document.documentElement.style;
+  for (const k of ["fundo", "painel", "campo", "borda", "neon", "sec", "texto", "fraco"]) r.setProperty("--" + k, t[k]);
+  const m = S.mic, bm = $("#mic");
+  bm.innerHTML = ICONES.mic + `<span>${!m.rodando ? "MIC OFF" : m.mudo ? "MUDO" : "NO AR"}</span>`;
+  bm.className = "bt" + (m.rodando ? (m.mudo ? " ruim" : " on") : "");
+  $("#teto").classList.toggle("on", S.nivelador.ligado);
+  const cont = $("#saidas"), assin = JSON.stringify(S.pc.saidas);
+  if (assin !== assinSaidas){
+    assinSaidas = assin; cont.innerHTML = "";
+    for (const s of S.pc.saidas){
+      const b = document.createElement("button"); b.className = "disp"; b.dataset.id = s.id;
+      b.innerHTML = ICONES[tipoDisp(s.nome)] + '<span class="t"></span>'; b.querySelector(".t").textContent = s.nome;
+      b.onclick = () => { if (S.pc.atual !== s.id) agir(c("saida_pc", s.id)); };
+      cont.appendChild(b);
+    }
+  }
+  cont.querySelectorAll(".disp").forEach(b => b.classList.toggle("atual", b.dataset.id === S.pc.atual));
+  const fx = $("#faixas"), vistas = new Set(); let ant = null;
+  if (S.pc.mestre){ ant = porLinha(fx, ant, "~mestre", "Volume geral", S.pc.mestre.vol, S.pc.mestre.mudo); vistas.add("~mestre"); }
+  for (const f of S.faixas.filter(f => !f.oculto)){ ant = porLinha(fx, ant, f.chave, f.nome, f.vol, f.mudo, f.sistema); vistas.add(f.chave); }
+  for (const [k, d] of linhas) if (!vistas.has(k)){ d.el.remove(); linhas.delete(k); }
+  const faltam = S.faixas.filter(f => !f.sistema && !(f.chave in icones)).map(f => f.chave);
+  if (faltam.length && !pedindo){ pedindo = true; api.icones(faltam).then(r => { for (const k of faltam) icones[k] = (r && r[k]) || ""; pedindo = false; aplicar(); }, () => { pedindo = false; }); }
+}
+let sincronizando = false;
+async function sincronizar(){ if (sincronizando) return; sincronizando = true; try { S = await api.estado(); aplicar(); } finally { sincronizando = false; } }
+function visual(){
+  const picos = Q.picos || {};
+  for (const d of linhas.values()){
+    const alvo = limite((paraDb((picos[d.chave] || 0) * (d.mudo ? 0 : (d.chave === "~mestre" ? 1 : d.v))) + 54) / 54, 0, 1);
+    d.nivel = Math.max(alvo, d.nivel - .03); d.nv.style.transform = `scaleX(${d.nivel.toFixed(3)})`;
+  }
+  requestAnimationFrame(visual);
+}
+async function laco(){
+  let espera = 40;
+  try { const q = await api.quadro("mini"); if (q.oculto) espera = 300; else { Q = q; if (!S || q.rev !== S.rev) await sincronizar(); } } catch (e) { espera = 300; }
+  setTimeout(laco, espera);
+}
+async function iniciar(){
+  api = window.pywebview.api;
+  await sincronizar();
+  $("#mic").onclick = () => agir(S.mic.rodando ? c("alternar_mudo") : c("alternar_mic"));
+  $("#teto").onclick = () => agir(c("nivelador", "ligado", !S.nivelador.ligado));
+  $("#abrir").onclick = () => api.abrir_principal();
+  addEventListener("blur", () => api.mini_fechar());
+  document.addEventListener("keydown", e => { if (e.key === "Escape") api.mini_fechar(); });
+  document.addEventListener("contextmenu", e => e.preventDefault());
+  requestAnimationFrame(visual); laco();
+}
+if (window.pywebview && window.pywebview.api) iniciar(); else window.addEventListener("pywebviewready", iniciar);
+</script>
+</body>
+</html>
