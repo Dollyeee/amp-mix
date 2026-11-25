@@ -1,4 +1,4 @@
-# Publica uma nova versao do AMP//MIC no GitHub.
+# Publica uma nova versao do AMP//MIX no GitHub.
 # Os apps instalados procuram versoes novas sozinhos, baixam e trocam na proxima abertura.
 #
 # Uso: aumente VERSAO em amplificador.py (ex.: 3.0 -> 3.1) e rode
@@ -30,7 +30,7 @@ Write-Host "== Enviando o codigo para o GitHub"
 git add -A
 git diff --cached --quiet
 if ($LASTEXITCODE -ne 0) {
-    git commit -m "AMP//MIC $versao"
+    git commit -m "AMP//MIX $versao"
     if ($LASTEXITCODE -ne 0) { throw "falha no commit" }
 }
 git tag $tag
@@ -38,10 +38,10 @@ git push origin HEAD --tags
 if ($LASTEXITCODE -ne 0) { throw "falha ao enviar para o GitHub" }
 
 Write-Host "== Criando a versao $versao"
-$instalador = Join-Path $env:TEMP "Instalar-AMP-MIC.exe"
-Copy-Item "Instalar AMP-MIC.exe" $instalador -Force
-if (-not $Notas) { $Notas = "AMP//MIC $versao" }
-gh release create $tag "AmplificadorMic.exe" $instalador --title "AMP//MIC $versao" --notes $Notas
+$instalador = Join-Path $env:TEMP "Instalar-AMP-MIX.exe"
+Copy-Item "Instalar AMP-MIX.exe" $instalador -Force
+if (-not $Notas) { $Notas = "AMP//MIX $versao" }
+gh release create $tag "AmplificadorMic.exe" $instalador --title "AMP//MIX $versao" --notes $Notas
 if ($LASTEXITCODE -ne 0) { throw "falha ao criar a versao no GitHub" }
 Remove-Item $instalador -Force
 

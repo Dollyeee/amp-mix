@@ -1,4 +1,4 @@
-"""AMP//MIC - amplificador de microfone e mixer por programa.
+"""AMP//MIX - microfone, mixer por programa e soundboard.
 
 Microfone: captura, trata a voz (corte de graves, equalizador, redutor de
 ruido, ganho automatico, ganho, limitador) e envia para o cabo virtual
@@ -29,10 +29,12 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 import comtypes
 import numpy as np
+import psutil
 import sounddevice as sd
 
 import atualizador
 import mixer
+import redutor_ia
 import sistema
 
 try:  # copia o som de um programa para uma segunda saida (opcional)
@@ -40,9 +42,10 @@ try:  # copia o som de um programa para uma segunda saida (opcional)
 except Exception:
     duplicador = None
 
-VERSAO = "3.0.1"
-TITULO = "AMP//MIC"
-TITULO_MINI = "AMP//MIC mini"
+VERSAO = "3.1"
+TITULO = "AMP//MIX"
+TITULO_MINI = "AMP//MIX mini"
+EVENTO_MOSTRAR = "AmplificadorMic_mostrar_janela"
 TAXA = 48000
 TETO = 0.89  # -1 dBFS: o limitador nao deixa o sinal passar disso
 ALVO_MS = 30  # atraso de seguranca entre captura e reproducao
@@ -64,6 +67,13 @@ ATALHOS_PADRAO = {
     "ganho_menos": "Ctrl+Alt+Down",
     "transmitir": "",
     "parar_sons": "",
+}
+# se o atalho padrao ja for de outro programa, tenta estes (so enquanto a pessoa nao escolher um)
+ATALHOS_ALTERNATIVOS = {
+    "mudo": ["Ctrl+Alt+Shift+M", "Ctrl+Alt+F10"],
+    "proxima_saida": ["Ctrl+Alt+Shift+S", "Ctrl+Alt+F11"],
+    "ganho_mais": ["Ctrl+Alt+Shift+Up"],
+    "ganho_menos": ["Ctrl+Alt+Shift+Down"],
 }
 
 
@@ -227,7 +237,10 @@ class Motor:
         self.ganho_db = 12.0
         self.limitador = True
         self.mudo = False
-        self.gate = False  # redutor de ruido: fecha o microfone no silencio
+        self.ia = False  # redutor de ruido com IA (RNNoise): limpa inclusive durante a fala
+        self.prob_voz = 0.0
+        self._redutor = None  # criado na primeira vez que a IA e ligada; dura ate o app fechar
+        self.gate = False  # portao de ruido: fecha o microfone no silencio
         self.gate_db = -45.0
         self.comp = False  # ganho automatico (compressor)
         self.corte = False  # corte de graves (ronco, vento, batidas na mesa)
@@ -248,7 +261,11 @@ class Motor:
         self._env_db = -90.0
         self._g_ant = 1.0
         self._vozes = []  # efeitos do soundboard tocando: [amostras, posicao]
+        self._vozes_retorno = []  # audio que toca so no fone (teste de voz)
         self._trava_vozes = threading.Lock()
+        self._grav = []  # teste de voz: blocos gravados
+        self._grav_resta = 0
+        self._grav_total = 1
         self._entrada = None
         self._cabo = None
         self._retorno = None
@@ -309,8 +326,18 @@ class Motor:
         self._g_ant = float(g[-1])
         return curva.astype(np.float32)
 
+    def ligar_ia(self, ligar):
+        """Liga/desliga o redutor com IA. Levanta erro se a biblioteca nao carregar."""
+        if ligar and self._redutor is None:
+            self._redutor = redutor_ia.RedutorIA()  # nunca e destruido com o audio rodando
+        self.ia = bool(ligar)
+
     def processar(self, x):
         """x: mono float32. Devolve a voz tratada, amplificada e limitada."""
+        redutor = self._redutor
+        if self.ia and redutor is not None:
+            x = redutor.processar(x)
+            self.prob_voz = redutor.voz
         filtro = self._filtro
         if filtro is not None:
             junto = np.concatenate((filtro[1], x))
@@ -355,20 +382,43 @@ class Motor:
     def sons_tocando(self):
         return len(self._vozes)
 
-    def _misturar_sons(self, n):
-        if not self._vozes:
+    def _misturar_sons(self, n, lista="_vozes"):
+        if not getattr(self, lista):
             return None
         with self._trava_vozes:
             mistura = np.zeros(n, dtype=np.float32)
             vivas = []
-            for voz in self._vozes:
+            for voz in getattr(self, lista):
                 trecho = voz[0][voz[1]: voz[1] + n]
                 mistura[: len(trecho)] += trecho
                 voz[1] += n
                 if voz[1] < len(voz[0]):
                     vivas.append(voz)
-            self._vozes = vivas
+            setattr(self, lista, vivas)
         return mistura
+
+    # --- teste de voz: grava alguns segundos e toca de volta so no fone -----
+    def gravar_teste(self, segundos):
+        self._grav = []
+        self._grav_total = self._grav_resta = int(segundos * TAXA)
+
+    @property
+    def teste(self):
+        """(fase, progresso 0..1): fase '' | 'gravando' | 'ouvindo'."""
+        if self._grav_resta > 0:
+            return "gravando", 1 - self._grav_resta / self._grav_total
+        vozes = self._vozes_retorno
+        if vozes:
+            return "ouvindo", min(1.0, vozes[0][1] / max(len(vozes[0][0]), 1))
+        return "", 0.0
+
+    def _guardar_teste(self, y):
+        self._grav.append(y.copy())
+        self._grav_resta -= len(y)
+        if self._grav_resta <= 0:
+            gravado, self._grav = np.concatenate(self._grav), []
+            with self._trava_vozes:
+                self._vozes_retorno = self._vozes_retorno + [[gravado, 0]]
 
     # --- fluxo de audio ----------------------------------------------------
     def _cb_entrada(self, indata, frames, tempo, status):
@@ -386,9 +436,13 @@ class Motor:
         self.onda_ent = np.concatenate((self.onda_ent[n:], mono[-n:]))
         self.onda_sai = np.concatenate((self.onda_sai[n:], saida[-n:]))
         self._cabo.escrever(saida)
+        if self._grav_resta > 0:
+            self._guardar_teste(y)
         retorno = self._retorno
         if retorno is not None:  # no fone: a voz so se o retorno estiver ligado; os efeitos sempre
-            retorno.escrever(saida if self.monitor else (som if som is not None else np.zeros_like(y)))
+            fone = saida if self.monitor else (som if som is not None else np.zeros_like(y))
+            teste = self._misturar_sons(len(y), "_vozes_retorno")
+            retorno.escrever(fone if teste is None else np.clip(fone + teste, -1.0, 1.0))
 
     def iniciar(self, entrada, saida):
         """entrada/saida: tuplas (indice, nome, canais) de listar_dispositivos."""
@@ -436,6 +490,7 @@ class Motor:
             cabo.fechar()
         self.fechar_retorno()
         self.parar_sons()
+        self._grav, self._grav_resta, self._vozes_retorno = [], 0, []
         self._reducao = 1.0
         self.pico_entrada = self.pico_saida = 0.0
         self.limitando = False
@@ -551,16 +606,18 @@ class Atalhos(threading.Thread):
 
     WM_HOTKEY, WM_APP = 0x0312, 0x8000
 
-    def __init__(self, disparar):
+    def __init__(self, disparar, ao_mudar=None):
         super().__init__(name="atalhos", daemon=True)
         self._disparar = disparar
+        self._ao_mudar = ao_mudar  # avisado depois de (re)registrar: a tela mostra o que ficou valendo
         self._pendente = {}
         self._tid = None
         self.falhas = set()  # nomes cujo atalho o Windows recusou (ja em uso)
+        self.efetivos = {}  # nome -> combinacao que ficou valendo
         self.start()
 
     def definir(self, mapa):
-        """mapa: nome -> combinacao. Substitui todos os atalhos registrados."""
+        """mapa: nome -> combinacao (ou lista de combinacoes, em ordem de preferencia)."""
         self._pendente = dict(mapa)
         if self._tid:
             ctypes.windll.user32.PostThreadMessageW(self._tid, self.WM_APP, 0, 0)
@@ -583,16 +640,28 @@ class Atalhos(threading.Thread):
             elif msg.message == self.WM_APP:
                 for ident in registrados:
                     u.UnregisterHotKey(None, ident)
-                registrados, falhas = {}, set()
-                for ident, (nome, combo) in enumerate(self._pendente.items(), 1):
-                    par = analisar_atalho(combo) if combo else None
-                    if not par:
-                        continue
-                    if u.RegisterHotKey(None, ident, par[0] | 0x4000, par[1]):  # 0x4000: sem repeticao
-                        registrados[ident] = nome
+                registrados, falhas, efetivos = {}, set(), {}
+                for ident, (nome, combos) in enumerate(self._pendente.items(), 1):
+                    combos = [combos] if isinstance(combos, str) else list(combos)
+                    tentou = False
+                    for combo in combos:
+                        par = analisar_atalho(combo) if combo else None
+                        if not par:
+                            continue
+                        tentou = True
+                        if u.RegisterHotKey(None, ident, par[0] | 0x4000, par[1]):  # 0x4000: sem repeticao
+                            registrados[ident] = nome
+                            efetivos[nome] = combo
+                            break
                     else:
-                        falhas.add(nome)
-                self.falhas = falhas
+                        if tentou:
+                            falhas.add(nome)
+                self.falhas, self.efetivos = falhas, efetivos
+                if self._ao_mudar:
+                    try:
+                        self._ao_mudar()
+                    except Exception:
+                        pass
 
 
 # ---------------------------------------------------------------------------
@@ -658,6 +727,11 @@ class Nucleo:
         m.limitador = bool(cfg.get("limitador", True))
         voz = cfg.setdefault("voz", {})
         m.gate, m.comp, m.corte = bool(voz.get("gate")), bool(voz.get("comp")), bool(voz.get("corte"))
+        if voz.get("ia"):
+            try:
+                m.ligar_ia(True)
+            except Exception:
+                pass
         m.gate_db = min(max(float(voz.get("gate_db", -45.0)), -70.0), -15.0)
         m.eq = [min(max(float(v), -12.0), 12.0) for v in (voz.get("eq") or [0, 0, 0])][:3]
         for chave, vazio in (("disp", {}), ("perfis", []), ("prog_ocultos", []), ("sons", []),
@@ -699,7 +773,7 @@ class Nucleo:
         self.cfg.update(
             entrada=self.entrada, saida=self.saida, ligado=self.quer_mic,
             ganho_db=round(m.ganho_db, 1), limitador=m.limitador,
-            voz={"gate": m.gate, "gate_db": m.gate_db, "comp": m.comp, "corte": m.corte, "eq": m.eq},
+            voz={"ia": m.ia, "gate": m.gate, "gate_db": m.gate_db, "comp": m.comp, "corte": m.corte, "eq": m.eq},
         )
         try:
             PASTA_CFG.mkdir(parents=True, exist_ok=True)
@@ -846,7 +920,12 @@ class Nucleo:
     def ac_voz(self, nome, valor):
         """Liga/desliga ou ajusta um tratamento da voz."""
         m = self.motor
-        if nome in ("gate", "comp", "corte"):
+        if nome == "ia":
+            try:
+                m.ligar_ia(bool(valor))
+            except Exception as e:
+                return self._falha(f"o redutor com IA não carregou: {e}")
+        elif nome in ("gate", "comp", "corte"):
             setattr(m, nome, bool(valor))
         elif nome == "gate_db":
             m.gate_db = min(max(float(valor), -70.0), -15.0)
@@ -1179,7 +1258,10 @@ class Nucleo:
     def _registrar_atalhos(self):
         if self.atalhos is None:
             return
-        mapa = dict(self.cfg["atalhos"])
+        mapa = {}
+        for nome, combo in self.cfg["atalhos"].items():
+            padrao = combo and combo == ATALHOS_PADRAO.get(nome)
+            mapa[nome] = [combo] + (ATALHOS_ALTERNATIVOS.get(nome, []) if padrao else [])
         for som in self.cfg["sons"]:
             if som.get("atalho"):
                 mapa["som:" + som["id"]] = som["atalho"]
@@ -1228,6 +1310,40 @@ class Nucleo:
         self.atualizacao.update(campos)
         self._mudou(salvar=False)
 
+    def ac_teste_voz(self):
+        """Grava 5 s da voz ja tratada (como os amigos ouvem) e toca de volta so no fone."""
+        m = self.motor
+        if not m.rodando:
+            return self._falha("inicie a transmissão para testar a voz")
+        if m.teste[0]:
+            return self._ok()
+        try:
+            m.abrir_retorno(self.saida_fone)
+        except Exception as e:
+            return self._falha(f"não consegui abrir o fone para o teste: {e}")
+        m.gravar_teste(5)
+        return self._ok("gravando 5 segundos: fale normalmente. Depois toca de volta só no seu fone")
+
+    def ac_icone_visivel(self, ligar):
+        try:
+            achou = sistema.definir_icone_visivel(sys.executable, bool(ligar))
+        except Exception as e:
+            return self._falha(f"não consegui mudar o ícone: {e}")
+        self._mudou(salvar=False)
+        if not achou:
+            return self._falha("o Windows ainda não registrou o ícone; tente de novo em alguns segundos")
+        return self._ok("ícone fica sempre visível na barra de tarefas" if ligar
+                        else "ícone volta para dentro da setinha da barra de tarefas")
+
+    @staticmethod
+    def _meus_pids():
+        """O app e os processos que ele abriu (navegador embutido): ficam fora do mixer."""
+        try:
+            eu = psutil.Process()
+            return {eu.pid} | {filho.pid for filho in eu.children(recursive=True)}
+        except Exception:
+            return {os.getpid()}
+
     def ac_opcao(self, nome, valor):
         if nome in ("aba", "so_ativos", "ver_ocultos", "auto_atualizar"):
             self.cfg[nome] = valor
@@ -1252,7 +1368,7 @@ class Nucleo:
         self.destinos = self.saidas_pc + [
             (d, "Microfone virtual (amigos ouvem)") for d, n in todas if n.lower().startswith("cable input")
         ]
-        self.faixas = mixer.listar_faixas(ignorar_pid=os.getpid())
+        self.faixas = mixer.listar_faixas(ignorar=self._meus_pids())
         try:
             self.mestre = mixer.Mestre()
         except Exception:
@@ -1298,6 +1414,7 @@ class Nucleo:
             "mic": {
                 "rodando": m.rodando, "quer": self.quer_mic, "mudo": m.mudo, "limitador": m.limitador,
                 "ganho": m.ganho_db, "ganho_max": GANHO_MAX_DB,
+                "ia": m.ia, "ia_ok": redutor_ia.disponivel(),
                 "gate": m.gate, "gate_db": m.gate_db, "comp": m.comp, "corte": m.corte, "eq": m.eq,
                 "retorno": m.monitor,
                 "entradas": [d[1] for d in self.entradas],
@@ -1332,7 +1449,9 @@ class Nucleo:
                       "existe": os.path.exists(s["caminho"])} for s in cfg["sons"]],
             "atalhos": cfg["atalhos"],
             "atalhos_falhos": sorted(self.atalhos.falhas) if self.atalhos else [],
+            "atalhos_efetivos": dict(self.atalhos.efetivos) if self.atalhos else {},
             "inicio": sistema.inicia_com_windows(),
+            "icone_visivel": sistema.icone_visivel(sys.executable),
             "atualizacao": {**self.atualizacao, "auto": bool(cfg.get("auto_atualizar", True)),
                             "empacotado": atualizador.empacotado(), "pagina": atualizador.PAGINA},
         }
@@ -1359,7 +1478,10 @@ class Nucleo:
         q["pe"], q["ps"] = round(m.pico_entrada, 5), round(m.pico_saida, 5)
         m.pico_entrada = m.pico_saida = 0.0
         q["gr"] = round(m.reducao_db, 2)
+        fase, progresso = m.teste
+        q["teste"] = [fase, round(progresso, 3)]
         q["gate"] = m.gate_aberto
+        q["voz"] = round(m.prob_voz, 2) if m.ia else None
         q["comp"] = round(m.comp_db, 1)
         if m.rodando:
             passo = 10
@@ -1457,7 +1579,8 @@ class App:
         self.mini.events.closing += self._ao_fechar_mini
         self._t_mini = 0.0
         self._criar_bandeja()
-        nucleo.atalhos = Atalhos(self._atalho)
+        threading.Thread(target=self._ouvir_outra_copia, name="instancia", daemon=True).start()
+        nucleo.atalhos = Atalhos(self._atalho, lambda: nucleo.chamar(nucleo._mudou, False))
         nucleo.chamar(nucleo._registrar_atalhos)
 
     @staticmethod
@@ -1487,6 +1610,7 @@ class App:
                 break
             time.sleep(0.1)
         self._barra_titulo()
+        threading.Thread(target=self._icone_visivel_na_primeira_vez, daemon=True).start()
         if self.n.oculto:  # abriu direto na bandeja (inicio com o Windows)
             time.sleep(4)
             if self.n.oculto:
@@ -1506,6 +1630,43 @@ class App:
                 proxima_checagem = time.monotonic() + 6 * 3600
                 if self.n.cfg.get("auto_atualizar", True):
                     threading.Thread(target=self.verificar_atualizacao, daemon=True).start()
+
+    def _icone_visivel_na_primeira_vez(self):
+        """Na primeira vez que este executavel roda, tira o icone de dentro da setinha.
+        Depois disso respeita o que a pessoa escolher (no app ou no Windows)."""
+        exe, n = sys.executable, self.n
+        if not atualizador.empacotado() or n.cfg.get("icone_auto") == exe:
+            return
+        for _ in range(30):  # o Windows registra o icone alguns segundos depois de ele aparecer
+            if self.saindo:
+                return
+            if sistema.icone_visivel(exe) is not None:
+                break
+            time.sleep(1)
+        else:
+            return  # Windows 10: nao ha esse registro
+        try:
+            sistema.definir_icone_visivel(exe, True)
+        except Exception:
+            return
+
+        def marcar():
+            n.cfg["icone_auto"] = exe
+            n._mudou()
+        n.chamar(marcar)
+
+    def _ouvir_outra_copia(self):
+        """Se o app for aberto de novo (atalho, Menu Iniciar), mostra esta janela."""
+        k = ctypes.windll.kernel32
+        k.CreateEventW.restype = ctypes.c_void_p
+        k.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_bool, ctypes.c_wchar_p]
+        k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        evento = k.CreateEventW(None, False, False, EVENTO_MOSTRAR)
+        if not evento:
+            return
+        while not self.saindo:
+            if k.WaitForSingleObject(evento, 1000) == 0:
+                self.mostrar()
 
     def verificar_atualizacao(self, manual=False):
         """Consulta o GitHub; se houver versao nova, baixa para trocar na proxima abertura."""
@@ -1591,31 +1752,48 @@ class App:
             import pystray
             from PIL import Image
 
-            self._base = Image.open(recurso("icone.ico")).convert("RGBA").resize((64, 64), Image.LANCZOS)
             self.bandeja = pystray.Icon("AmplificadorMic", self._icone(), TITULO, menu=pystray.Menu(self._menu))
             self.bandeja.run_detached()
             self.n.ao_mudar = self._atualizar_bandeja
         except Exception:
             self.bandeja = None
 
+    def _cor_bandeja(self):
+        """Cor do simbolo na bandeja: a do tema NEON (se existir), senao o destaque do Windows."""
+        arq = Path(os.environ.get("APPDATA", "")) / "NEON Explorer" / "tema-windows" / "barra.json"
+        try:
+            cor = json.loads(arq.read_text(encoding="utf-8"))["colors"]["b"]
+            if re.fullmatch(r"#[0-9a-fA-F]{6}", cor):
+                return cor
+        except Exception:
+            pass
+        return self.n.tema["neon"]
+
     def _icone(self):
-        """Icone com uma bolinha de estado: verde no ar, vermelho mudo, cinza parado."""
-        from PIL import ImageDraw
+        """Simbolo do microfone (sem moldura, como os icones do sistema) com uma bolinha de estado:
+        verde no ar, vermelha no mudo, cinza parado."""
+        from PIL import Image, ImageDraw
 
         m = self.n.motor
-        estado = ("mudo" if m.mudo else "no_ar") if m.rodando else "parado", self.n.voicemeeter
+        estado = ("mudo" if m.mudo else "no_ar") if m.rodando else "parado", self.n.voicemeeter, self._cor_bandeja()
         self._estado_icone = estado
         if estado not in self._icones:
-            img = self._base.copy()
+            T, cor = 256, estado[2]
+            img = Image.new("RGBA", (T, T), (0, 0, 0, 0))
             d = ImageDraw.Draw(img)
-            cor = {"no_ar": "#2bff88", "mudo": "#ff3358", "parado": "#7a8499"}[estado[0]]
-            d.ellipse((38, 38, 63, 63), fill="#07080d")
-            d.ellipse((42, 42, 60, 60), fill=cor)
+            g = 22  # espessura do traco
+            d.rounded_rectangle((88, 20, 168, 150), radius=40, outline=cor, width=g)
+            d.arc((48, 66, 208, 206), start=0, end=180, fill=cor, width=g)
+            d.line((128, 204, 128, 236), fill=cor, width=g)
+            d.line((84, 236, 172, 236), fill=cor, width=g)
+            ponto = {"no_ar": "#2bff88", "mudo": "#ff3358", "parado": "#8a93a8"}[estado[0]]
+            d.ellipse((160, 156, 252, 248), fill=(0, 0, 0, 0))  # recorte em volta da bolinha
+            d.ellipse((172, 168, 240, 236), fill=ponto)
             if estado[1]:  # conflito com o Voicemeeter
-                d.ellipse((0, 0, 26, 26), fill="#fcee0a")
-                d.rectangle((11, 5, 15, 15), fill="#141000")
-                d.rectangle((11, 18, 15, 21), fill="#141000")
-            self._icones[estado] = img
+                d.ellipse((0, 0, 92, 92), fill="#fcee0a")
+                d.rectangle((38, 14, 54, 56), fill="#141000")
+                d.rectangle((38, 64, 54, 78), fill="#141000")
+            self._icones[estado] = img.resize((64, 64), Image.LANCZOS)
         return self._icones[estado]
 
     def _atualizar_bandeja(self):
@@ -1790,8 +1968,25 @@ class App:
 def ja_aberto():
     """True se outra copia do app ja estiver rodando (duas dobrariam o audio)."""
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = ctypes.c_void_p
     ja_aberto.mutex = k32.CreateMutexW(None, False, "AmplificadorMic_instancia_unica")
     return ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
+
+
+def chamar_copia_aberta():
+    """Pede para a copia que ja esta rodando mostrar a janela. False se nao conseguiu."""
+    k = ctypes.windll.kernel32
+    k.OpenEventW.restype = ctypes.c_void_p
+    k.OpenEventW.argtypes = [ctypes.c_uint, ctypes.c_bool, ctypes.c_wchar_p]
+    k.SetEvent.argtypes = [ctypes.c_void_p]
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    evento = k.OpenEventW(0x0002, False, EVENTO_MOSTRAR)  # EVENT_MODIFY_STATE
+    if not evento:
+        return False
+    try:
+        return bool(k.SetEvent(evento))
+    finally:
+        k.CloseHandle(evento)
 
 
 def principal():
@@ -1802,8 +1997,8 @@ def principal():
     if atualizador.aplicar_pendente():
         return
     if ja_aberto():
-        if not na_bandeja:
-            ctypes.windll.user32.MessageBoxW(None, "O AMP//MIC já está aberto (veja a bandeja).", TITULO, 0x40)
+        if not na_bandeja and not chamar_copia_aberta():
+            ctypes.windll.user32.MessageBoxW(None, "O AMP//MIX já está aberto (veja a bandeja).", TITULO, 0x40)
         return
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("AmplificadorMic")

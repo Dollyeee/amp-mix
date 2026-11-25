@@ -140,6 +140,56 @@ def definir_saida_padrao(id_dispositivo):
 
 definir_padrao = definir_saida_padrao
 
+# --- icone sempre visivel na barra de tarefas (Windows 11) ------------------
+_CHAVE_ICONES = r"Control Panel\NotifyIconSettings"
+
+
+def _entradas_icone(exe):
+    """Chaves do registro em que o Windows guarda o icone da bandeja deste executavel."""
+    import os
+
+    alvo = os.path.normcase(os.path.abspath(exe))
+    achadas = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _CHAVE_ICONES) as raiz:
+            for n in range(winreg.QueryInfoKey(raiz)[0]):
+                nome = winreg.EnumKey(raiz, n)
+                try:
+                    with winreg.OpenKey(raiz, nome) as k:
+                        caminho = winreg.QueryValueEx(k, "ExecutablePath")[0]
+                except OSError:
+                    continue
+                if os.path.normcase(str(caminho)) == alvo:
+                    achadas.append(nome)
+    except OSError:
+        pass
+    return achadas
+
+
+def icone_visivel(exe):
+    """True se o icone fica fora da setinha; None se o Windows nao tem esse registro (Windows 10)."""
+    nomes = _entradas_icone(exe)
+    if not nomes:
+        return None
+    for nome in nomes:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _CHAVE_ICONES + "\\" + nome) as k:
+                if winreg.QueryValueEx(k, "IsPromoted")[0] == 1:
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def definir_icone_visivel(exe, visivel):
+    """Mostra (ou esconde na setinha) o icone. Devolve False se o Windows ainda nao o registrou."""
+    nomes = _entradas_icone(exe)
+    for nome in nomes:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _CHAVE_ICONES + "\\" + nome, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, "IsPromoted", 0, winreg.REG_DWORD, 1 if visivel else 0)
+    return bool(nomes)
+
+
 # --- iniciar com o Windows --------------------------------------------------
 _CHAVE_RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _NOME_RUN = "AmplificadorMic"

@@ -190,8 +190,11 @@ class Faixa:
         return pico
 
 
-def listar_faixas(ignorar_pid=None):
-    """Uma Faixa por programa com sessao de audio aberta, em ordem alfabetica."""
+def listar_faixas(ignorar=()):
+    """Uma Faixa por programa com sessao de audio aberta, em ordem alfabetica.
+
+    `ignorar`: pids que nao entram na lista (o proprio app e seus processos filhos).
+    """
     faixas = {}
     try:
         dispositivos = AudioUtilities.GetDeviceEnumerator().EnumAudioEndpoints(0, 1)
@@ -214,7 +217,7 @@ def listar_faixas(ignorar_pid=None):
                 if estado == 2:  # sessao expirada
                     continue
                 pid = ctl.GetProcessId()
-                if pid == ignorar_pid:
+                if pid and pid in ignorar:
                     continue
                 if pid == 0 or ctl.IsSystemSoundsSession() == 0:
                     chave, nome, caminho = CHAVE_SISTEMA, "Sons do sistema", ""

@@ -1,10 +1,10 @@
-# AMP//MIC
+# AMP//MIX
 
 Amplificador de microfone e mixer por programa para Windows, com tema neon que segue a cor de destaque do sistema.
 
 ## Instalar
 
-1. Baixe **Instalar-AMP-MIC.exe** na [última versão](../../releases/latest).
+1. Baixe **Instalar-AMP-MIX.exe** na [última versão](../../releases/latest).
 2. Abra o arquivo. O Windows pode mostrar o aviso do SmartScreen (o app não é assinado): clique em **Mais informações → Executar assim mesmo**.
 3. O instalador copia o app, cria os atalhos e, se faltar, baixa do site oficial e instala o **VB-CABLE** (o cabo virtual que vira o "microfone amplificado"). O Windows pede permissão de administrador só para esse driver.
 

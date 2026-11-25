@@ -1,9 +1,9 @@
-"""Instalador (e desinstalador) do AMP//MIC.
+"""Instalador (e desinstalador) do AMP//MIX.
 
 Uso:
-    Instalar AMP-MIC.exe                      janela de instalacao
-    Instalar AMP-MIC.exe --silencioso         instala com os padroes, sem janela (saida 0/1)
-    Instalar AMP-MIC.exe --teste-seco <pasta> so copia o programa para <pasta> e registra
+    Instalar AMP-MIX.exe                      janela de instalacao
+    Instalar AMP-MIX.exe --silencioso         instala com os padroes, sem janela (saida 0/1)
+    Instalar AMP-MIX.exe --teste-seco <pasta> so copia o programa para <pasta> e registra
                                               no log o que FARIA (nada de registro, atalhos,
                                               UAC ou downloads). Com --janela mostra a janela.
     Desinstalar AMP-MIC.exe --desinstalar     janela de desinstalacao (aceita --silencioso)
@@ -32,13 +32,14 @@ import comtypes
 import sistema
 
 # --- identidade ---------------------------------------------------------------
-NOME_APP = "AMP//MIC"
+NOME_APP = "AMP//MIX"
 NOME_PASTA = "AMP-MIC"
 NOME_EXE = "AmplificadorMic.exe"
 NOME_DESINSTALADOR = "Desinstalar AMP-MIC.exe"
-NOME_ATALHO = "AMP-MIC.lnk"
-EDITOR = "AMP//MIC"
-DESCRICAO_ATALHO = "AMP//MIC - amplificador de microfone"
+NOME_ATALHO = "AMP-MIX.lnk"
+ATALHOS_ANTIGOS = ("AMP-MIC.lnk",)  # nome anterior do app: apagados ao instalar e desinstalar
+EDITOR = "AMP//MIX"
+DESCRICAO_ATALHO = "AMP//MIX - microfone, mixer e soundboard"
 
 CHAVE_RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 NOME_RUN = "AmplificadorMic"
@@ -56,7 +57,7 @@ CHAVE_MMDEVICES = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio"
 PROP_INTERFACE = "{b3f8fa53-0004-438e-9003-51a46e139bfc},6"
 AVISO_VBCABLE = (
     "A parte do microfone precisa do VB-CABLE: baixe e instale em vb-audio.com/Cable "
-    "(o resto do AMP//MIC funciona sem ele)."
+    "(o resto do AMP//MIX funciona sem ele)."
 )
 
 URL_WEBVIEW2 = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
@@ -213,7 +214,7 @@ def app_em_execucao():
 
 
 def fechar_app(r):
-    """Fecha o AMP//MIC se estiver aberto. Devolve True se nao sobrou nada rodando."""
+    """Fecha o AMP//MIX se estiver aberto. Devolve True se nao sobrou nada rodando."""
     if not app_em_execucao():
         return True
     r.log(f"O {NOME_APP} está aberto: fechando para continuar...")
@@ -676,7 +677,7 @@ def cuidar_webview2(r, seco=False):
         r.log(f"baixar o instalador da Microsoft ({URL_WEBVIEW2}), conferir a assinatura "
               "(Valid + Microsoft Corporation) e rodar com /silent /install", "seco")
         return True
-    aviso = ("A janela do AMP//MIC precisa do WebView2: instale por "
+    aviso = ("A janela do AMP//MIX precisa do WebView2: instale por "
              "developer.microsoft.com/microsoft-edge/webview2 (Evergreen Bootstrapper).")
     r.log("WebView2 não encontrado: baixando da Microsoft...")
     pasta = tempfile.mkdtemp(prefix="ampmic_")
@@ -804,7 +805,19 @@ def instalar(r, atalho_desktop=True, iniciar_windows=False, teste_seco=None):
             r.log(f"Não consegui copiar o desinstalador: {erro}", "aviso")
     passo()
 
-    # 5. atalhos
+    # 5. atalhos (os do nome antigo do app saem, para nao ficar duplicado)
+    for base in (pasta_menu_iniciar(), pasta_area_de_trabalho()):
+        for antigo in ATALHOS_ANTIGOS:
+            caminho = os.path.join(base, antigo)
+            if seco:
+                if os.path.exists(caminho):
+                    r.log(f"apagar atalho antigo: {caminho}", "seco")
+                continue
+            try:
+                if remover_arquivo(caminho):
+                    r.log(f"Atalho antigo removido ({antigo}).", "ok")
+            except OSError:
+                pass
     atalhos = [("Menu Iniciar", os.path.join(pasta_menu_iniciar(), NOME_ATALHO))]
     if atalho_desktop:
         atalhos.append(("Área de Trabalho", os.path.join(pasta_area_de_trabalho(), NOME_ATALHO)))
@@ -897,11 +910,12 @@ def desinstalar(r, remover_config=False):
 
     for rotulo, base in (("Menu Iniciar", pasta_menu_iniciar()),
                          ("Área de Trabalho", pasta_area_de_trabalho())):
-        try:
-            if remover_arquivo(os.path.join(base, NOME_ATALHO)):
-                r.log(f"Atalho removido ({rotulo}).", "ok")
-        except OSError as erro:
-            r.log(f"Não consegui remover o atalho ({rotulo}): {erro}", "aviso")
+        for nome in (NOME_ATALHO, *ATALHOS_ANTIGOS):
+            try:
+                if remover_arquivo(os.path.join(base, nome)):
+                    r.log(f"Atalho removido ({rotulo}).", "ok")
+            except OSError as erro:
+                r.log(f"Não consegui remover o atalho ({rotulo}): {erro}", "aviso")
     passo()
 
     comando = ler_inicio()
@@ -1010,7 +1024,7 @@ class Janela:
         raiz.withdraw()
         self.f = max(1.0, raiz.winfo_fpixels("1i") / 96.0)
         p = self.px
-        raiz.title("Instalar AMP//MIC" if modo == "instalar" else "Desinstalar AMP//MIC")
+        raiz.title("Instalar AMP//MIX" if modo == "instalar" else "Desinstalar AMP//MIX")
         raiz.configure(bg=FUNDO)
         raiz.resizable(False, False)
         try:
@@ -1038,13 +1052,13 @@ class Janela:
 
         if modo == "instalar":
             descricao = (
-                "Instala o AMP//MIC na sua conta do Windows (não precisa de administrador). "
+                "Instala o AMP//MIX na sua conta do Windows (não precisa de administrador). "
                 "Se o driver de áudio VB-CABLE ainda não estiver no computador, ele é baixado "
                 "do site oficial da VB-Audio e o Windows pedirá permissão para instalá-lo."
             )
         else:
             descricao = (
-                "Remove o AMP//MIC, os atalhos e o início com o Windows. O driver VB-CABLE "
+                "Remove o AMP//MIX, os atalhos e o início com o Windows. O driver VB-CABLE "
                 "não é removido, porque outros programas podem usá-lo; se quiser tirá-lo, "
                 "use o desinstalador da própria VB-Audio."
             )
@@ -1272,7 +1286,7 @@ class Janela:
         self.botao_principal = self.botao_fechar
         if self.modo == "instalar":
             if ok and not self.teste_seco:
-                self.botao_principal = self._botao("Abrir AMP//MIC", self.abrir, principal=True)
+                self.botao_principal = self._botao("Abrir AMP//MIX", self.abrir, principal=True)
             if ok:
                 self._progresso(1.0)
                 self.rotulo_status.configure(
@@ -1286,7 +1300,7 @@ class Janela:
             if ok:
                 self._progresso(1.0)
                 self.pasta_a_remover = resultado.get("pasta")
-                self.rotulo_status.configure(text="AMP//MIC removido.", fg=VERDE)
+                self.rotulo_status.configure(text="AMP//MIX removido.", fg=VERDE)
             else:
                 self.barra.itemconfigure(self.barra_cheia, fill=VERMELHO)
                 self.rotulo_status.configure(text="A remoção não foi concluída.", fg=VERMELHO)
@@ -1320,7 +1334,7 @@ class Janela:
 def _arquivo_de_log(teste_seco=None):
     if teste_seco:
         return os.path.join(os.path.abspath(teste_seco), "teste-seco.log")
-    return os.path.join(tempfile.gettempdir(), "AMP-MIC-instalador.log")
+    return os.path.join(tempfile.gettempdir(), "AMP-MIX-instalador.log")
 
 
 def principal(argumentos=None):

@@ -16,7 +16,7 @@ import sys
 import time
 import urllib.request
 
-REPO = "Dollyeee/amp-mic"
+REPO = "Dollyeee/amp-mix"  # antes "amp-mic": o GitHub redireciona o nome antigo
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 PAGINA = f"https://github.com/{REPO}/releases/latest"
 NOME_EXE = "AmplificadorMic.exe"

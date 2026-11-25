@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<title>AMP//MIC</title>
+<title>AMP//MIX</title>
 <style>
 :root{
   --fundo:#07080d; --painel:#0e1018; --campo:#141725; --borda:#2a2f45;
@@ -69,7 +69,7 @@ body:not(.no-ar) .selo svg{stroke:var(--fraco);filter:none}
 .nome{position:relative;font:700 24px/1 var(--disp);letter-spacing:.5px;white-space:nowrap}
 .nome b{color:var(--neon);text-shadow:0 0 18px var(--neon-50)}
 .nome u{color:var(--sec);text-decoration:none;text-shadow:0 0 14px var(--sec-50)}
-.nome::before,.nome::after{content:"AMP//MIC";position:absolute;left:0;top:0;opacity:0;pointer-events:none}
+.nome::before,.nome::after{content:"AMP//MIX";position:absolute;left:0;top:0;opacity:0;pointer-events:none}
 .nome::before{color:var(--sec);animation:falha1 7s steps(1) infinite}
 .nome::after{color:var(--ruim);animation:falha2 7s steps(1) infinite}
 @keyframes falha1{0%,91%,97%,100%{opacity:0}92%{opacity:.85;transform:translate(-3px,1px);clip-path:inset(8% 0 58% 0)}94%{opacity:.85;transform:translate(3px,-1px);clip-path:inset(55% 0 10% 0)}96%{opacity:.6;transform:translate(-2px,0);clip-path:inset(30% 0 40% 0)}}
@@ -206,6 +206,11 @@ body:not(.no-ar) .giro-anel{animation-play-state:paused;stroke:var(--borda)}
 .chave.on em{background:var(--neon);box-shadow:0 0 12px var(--neon-50)}
 .chave.on em::after{transform:translateX(16px);background:#fff}
 .chave.perigo.on{border-color:color-mix(in srgb,var(--ruim) 60%,transparent);background:color-mix(in srgb,var(--ruim) 12%,transparent)}
+.chave.teste small{margin-left:auto}
+.chave.teste.ativo{border-color:var(--sec-50);background:linear-gradient(90deg,var(--sec-25) calc(var(--p,0)*100%),transparent 0)}
+.chave.teste.ativo span{color:#fff}
+.chave.teste.ativo small{color:var(--sec)}
+.chave.travada{opacity:.45;cursor:default}
 .chave.perigo.on em{background:var(--ruim);box-shadow:0 0 12px color-mix(in srgb,var(--ruim) 60%,transparent)}
 
 /* ---------- barra deslizante ---------- */
@@ -388,8 +393,8 @@ footer{position:relative;z-index:2;display:flex;align-items:center;gap:10px;padd
     <button id="alerta-bt" title="Conflito com o Voicemeeter">!</button>
     <div class="selo"><i><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7"/></svg></i></div>
     <div>
-      <div class="nome"><b>AMP</b><u>//</u>MIC</div>
-      <div class="sub">MICROFONE + MIXER <span id="versao"></span></div>
+      <div class="nome"><b>AMP</b><u>//</u>MIX</div>
+      <div class="sub">MICROFONE · MIXER · SONS <span id="versao"></span></div>
     </div>
   </div>
   <div class="estado" id="estado"><i></i><span>MIC OFF</span></div>
@@ -447,13 +452,15 @@ footer{position:relative;z-index:2;display:flex;align-items:center;gap:10px;padd
       <div class="tit">TRATAMENTO DA VOZ</div>
       <div class="meio">
         <div class="chaves">
-          <button class="chave" id="ch-gate" title="Fecha o microfone quando você não está falando: corta chiado, ventilador e teclado"><span>REDUTOR DE RUÍDO</span><small id="st-gate"></small><em></em></button>
+          <button class="chave" id="ch-ia" title="Rede neural (RNNoise) que separa voz de ruído o tempo todo: tira ventilador, chiado e teclado inclusive enquanto você fala"><span>REDUTOR DE RUÍDO COM IA</span><small id="st-ia"></small><em></em></button>
+          <button class="chave" id="ch-gate" title="Fecha o microfone quando você não está falando. Ajuste o limiar logo acima do ruído"><span>PORTÃO · SILENCIA NAS PAUSAS</span><small id="st-gate"></small><em></em></button>
           <button class="chave" id="ch-comp" title="Nivela a voz: sobe quando você fala baixo, segura quando fala alto"><span>GANHO AUTOMÁTICO</span><small id="st-comp"></small><em></em></button>
           <button class="chave" id="ch-corte" title="Tira o ronco grave: vento, batidas na mesa, zumbido"><span>CORTE DE GRAVES</span><em></em></button>
           <button class="chave" id="ch-ret" title="Ligado: você ouve a própria voz no fone, para testar. Desligado: você não se ouve"><span>RETORNO · OUVIR MINHA VOZ</span><em></em></button>
+          <button class="chave teste" id="teste-voz" title="Grava 5 segundos da sua voz já tratada, do jeito que os amigos ouvem, e toca de volta só no seu fone"><span>TESTAR MINHA VOZ · GRAVA 5 s</span><small id="st-teste"></small></button>
         </div>
         <div>
-          <div class="rot">LIMIAR DO RUÍDO<b id="gate-v"></b></div>
+          <div class="rot">LIMIAR DO PORTÃO<b id="gate-v"></b></div>
           <div class="linha-barra" title="Deixe o marcador logo acima do nível do ruído (a linha fina mostra o som do microfone agora)"><div id="b-gate"></div></div>
           <div class="rot" style="margin-top:9px">EQUALIZADOR<button class="pilula" id="eq-zerar" style="margin-left:auto">ZERAR</button></div>
           <div class="eq">
@@ -531,7 +538,9 @@ footer{position:relative;z-index:2;display:flex;align-items:center;gap:10px;padd
       <div class="chaves">
         <button class="chave" id="ch-inicio"><span>INICIAR COM O WINDOWS (NA BANDEJA)</span><em></em></button>
         <button class="chave" id="ch-auto"><span>ATUALIZAR AUTOMATICAMENTE</span><em></em></button>
+        <button class="chave" id="ch-icone" title="Mostra o ícone ao lado do relógio, fora da setinha ^ da barra de tarefas"><span>ÍCONE SEMPRE VISÍVEL NA BARRA DE TAREFAS</span><em></em></button>
       </div>
+      <p class="nota" id="nota-icone" style="margin-top:8px;display:none">Neste Windows o app não consegue mudar isso sozinho: clique na setinha ^ da barra de tarefas e arraste o ícone do AMP//MIX para perto do relógio.</p>
     </div></div>
     <div class="card" style="--i:1"><div class="in">
       <div class="tit">ATALHOS DE TECLADO · FUNCIONAM COM O APP FECHADO NA BANDEJA</div>
@@ -746,7 +755,7 @@ function captarTecla(botao, salvar){
   if (captando) captando.cancelar();
   const antes = botao.textContent;
   botao.classList.add("captando"); botao.textContent = "aperte as teclas…";
-  captando = { cancelar(){ botao.classList.remove("captando"); botao.textContent = antes; captando = null; }, salvar };
+  captando = { cancelar(){ botao.classList.remove("captando"); botao.textContent = antes; captando = null; if (S) aplicarAjustes(); }, salvar };
 }
 document.addEventListener("keydown", e => {
   if (captando){
@@ -789,7 +798,7 @@ function criarFaixa(f){
     [{ v: "", t: "Não copiar" }].concat(S.destinos.filter(x => x.id !== d.f.destino).map(x => ({ v: x.id, t: "Também em: " + x.nome }))),
     d.f.copia, v => agir(c("faixa_duplicar", d.chave, v)));
   d.mu.onclick = () => agir(c("faixa_mudo", d.chave));
-  d.oc.onclick = () => agir(c("faixa_ocultar", d.chave, !d.f.oculto));
+  d.oc.onclick = () => { d.f.oculto = !d.f.oculto; agir(c("faixa_ocultar", d.chave, d.f.oculto)); };
   return d;
 }
 function aplicarFaixas(){
@@ -912,21 +921,30 @@ function aplicarSons(){
 let assinAtalhos = "";
 function aplicarAjustes(){
   chave("#ch-inicio", S.inicio); chave("#ch-auto", S.atualizacao.auto);
-  const cont = $("#atalhos"), assin = JSON.stringify([S.atalhos, S.atalhos_falhos]);
+  chave("#ch-icone", S.icone_visivel === true);
+  $("#ch-icone").classList.toggle("travada", S.icone_visivel === null);
+  $("#nota-icone").style.display = S.icone_visivel === null ? "" : "none";
+  const cont = $("#atalhos"), assin = JSON.stringify([S.atalhos, S.atalhos_falhos, S.atalhos_efetivos]);
   if (assin !== assinAtalhos && !captando){
     assinAtalhos = assin; cont.innerHTML = "";
     for (const nome of Object.keys(NOMES_ATALHOS)){
       const l = document.createElement("div"); l.className = "atalho";
       l.innerHTML = `<span></span><button class="tecla"></button>`;
       l.firstChild.textContent = NOMES_ATALHOS[nome];
-      if (S.atalhos_falhos.includes(nome)){ const a = document.createElement("small"); a.textContent = "em uso por outro programa: escolha outra combinação"; l.firstChild.appendChild(a); }
-      const b = l.lastChild; pintarTecla(b, S.atalhos[nome]);
+      const conf = S.atalhos[nome], efet = (S.atalhos_efetivos || {})[nome];
+      let aviso = "";
+      if (S.atalhos_falhos.includes(nome)) aviso = "em uso por outro programa: escolha outra combinação";
+      else if (conf && efet && efet !== conf) aviso = `${conf} já é usado por outro programa; valendo ${efet}`;
+      if (aviso){ const a = document.createElement("small"); a.textContent = aviso; if (!S.atalhos_falhos.includes(nome)) a.style.color = "var(--alerta)"; l.firstChild.appendChild(a); }
+      const b = l.lastChild; pintarTecla(b, efet || conf);
       b.onclick = () => captarTecla(b, combo => agir(c("atalho", nome, combo)));
       cont.appendChild(l);
     }
   }
   const a = S.atualizacao;
-  $("#atu-txt").innerHTML = `Versão instalada: <b>${S.versao}</b>. ` + (a.status ? a.status + "." : (a.empacotado ? "O app procura versões novas sozinho e troca na próxima abertura." : "Rodando pelo código-fonte: a troca automática só vale para o executável."));
+  const atu = $("#atu-txt"), versao = document.createElement("b");
+  versao.textContent = S.versao;
+  atu.replaceChildren("Versão instalada: ", versao, ". " + (a.status ? a.status + "." : (a.empacotado ? "O app procura versões novas sozinho e troca na próxima abertura." : "Rodando pelo código-fonte: a troca automática só vale para o executável.")));
   document.body.classList.toggle("novidade", !!(a.nova && a.pronta));
   $("#nov-txt").textContent = `A versão ${a.nova} já foi baixada. Ela entra sozinha na próxima vez que o app abrir, ou agora se você reiniciar.`;
 }
@@ -941,6 +959,7 @@ function aplicar(){
   document.body.classList.toggle("conflito", !!S.voicemeeter);
   $("#forca span").textContent = m.rodando ? "TRANSMITINDO · PARAR" : (m.quer ? "RECONECTANDO · CANCELAR" : "INICIAR TRANSMISSÃO");
   chave("#ch-lim", m.limitador); chave("#ch-mudo", m.mudo); chave("#ch-gate", m.gate); chave("#ch-comp", m.comp);
+  chave("#ch-ia", m.ia); $("#ch-ia").classList.toggle("travada", !m.ia_ok);
   chave("#ch-corte", m.corte); chave("#ch-ret", m.retorno); chave("#ch-padrao", m.padrao);
   textoSel($("#sel-ent"), m.entrada || "— escolha —"); textoSel($("#sel-sai"), m.saida || "— escolha —");
   $("#dica").classList.toggle("ver", !m.cabo);
@@ -1041,11 +1060,18 @@ function desenharMedidores(){
     cm.fillStyle = cores.texto; cm.fillText(txt, x + larg / 2, h - 0.5);
   });
   // tratamento da voz: estado ao vivo
-  const sg = $("#st-gate"), sc = $("#st-comp"), m = S.mic;
+  const sg = $("#st-gate"), sc = $("#st-comp"), si = $("#st-ia"), m = S.mic;
+  const entradaIA = /nvidia broadcast|krisp/i.test(m.entrada || "");
+  const ti = !m.ia_ok ? "INDISPONÍVEL" : m.ia && entradaIA ? "ENTRADA JÁ TEM IA" : (m.ia && Q.rodando && Q.voz !== null ? (Q.voz > 0.5 ? "VOZ" : "SÓ RUÍDO") : (!m.ia && entradaIA ? "JÁ FEITO PELA ENTRADA" : ""));
+  if (si.textContent !== ti){ si.textContent = ti; si.classList.toggle("viva", ti === "VOZ"); si.style.color = ti === "ENTRADA JÁ TEM IA" ? "var(--alerta)" : ""; }
   const tg = !m.gate || !Q.rodando ? "" : Q.gate ? "ABERTO" : "FECHADO";
   if (sg.textContent !== tg){ sg.textContent = tg; sg.classList.toggle("viva", tg === "ABERTO"); }
   const tc = m.comp && Q.rodando && Q.comp > 0.5 ? "−" + Q.comp.toFixed(0) + " dB" : "";
   if (sc.textContent !== tc) sc.textContent = tc;
+  const [fase, prog] = Q.teste || ["", 0], bt = $("#teste-voz");
+  const tt = fase === "gravando" ? `GRAVANDO… ${Math.max(1, Math.ceil(5 * (1 - prog)))} s` : fase === "ouvindo" ? "TOCANDO NO FONE" : "";
+  if ($("#st-teste").textContent !== tt){ $("#st-teste").textContent = tt; bt.classList.toggle("ativo", !!fase); }
+  if (fase) bt.style.setProperty("--p", prog.toFixed(3));
   B.gate.nivel((paraDb(viz.pe > 0 ? Math.pow(10, (viz.pe * 60 - 60) / 20) : 0) + 70) / 55);
 }
 function desenharMixer(){
@@ -1103,8 +1129,12 @@ async function iniciar(){
   $("#forca").onclick = () => agir(c("alternar_mic"));
   $("#ch-lim").onclick = () => agir(c("alternar_limitador"));
   $("#ch-mudo").onclick = () => agir(c("alternar_mudo"));
-  for (const [id, nome] of [["#ch-gate", "gate"], ["#ch-comp", "comp"], ["#ch-corte", "corte"]]) $(id).onclick = () => agir(c("voz", nome, !S.mic[nome]));
+  // a chave muda na hora no proprio estado da tela: dois cliques rapidos nao mandam o mesmo valor duas vezes
+  const alternar = (obj, campo, enviar) => { obj[campo] = !obj[campo]; aplicar(); agir(enviar(obj[campo])); };
+  for (const [id, nome] of [["#ch-ia", "ia"], ["#ch-gate", "gate"], ["#ch-comp", "comp"], ["#ch-corte", "corte"]]) $(id).onclick = () => alternar(S.mic, nome, v => c("voz", nome, v));
   $("#ch-ret").onclick = () => agir(c("retorno"));
+  $("#teste-voz").onclick = () => agir(c("teste_voz"));
+  $("#ch-icone").onclick = () => { if (S.icone_visivel !== null) alternar(S, "icone_visivel", v => c("icone_visivel", v)); };
   $("#ch-padrao").onclick = () => agir(c("mic_padrao"));
   $("#eq-zerar").onclick = () => agir(c("voz", "eq_zerar", 0));
   $("#recarregar").onclick = e => { const b = e.currentTarget; b.classList.remove("girando"); void b.offsetWidth; b.classList.add("girando"); agir(c("recarregar")); };
@@ -1112,7 +1142,7 @@ async function iniciar(){
   // mixer
   $("#editar-saidas").onclick = e => { const on = document.body.classList.toggle("editando"); e.currentTarget.classList.toggle("on", on); e.currentTarget.lastChild.textContent = on ? "CONCLUIR" : "APELIDOS E OCULTAR"; };
   $("#mestre-mudo").onclick = () => agir(c("mestre", "mudo"));
-  $("#ch-teto").onclick = () => agir(c("nivelador", "ligado", !S.nivelador.ligado));
+  $("#ch-teto").onclick = () => alternar(S.nivelador, "ligado", v => c("nivelador", "ligado", v));
   const salvarPerfil = () => { const i = $("#perfil-nome"); if (!i.value.trim()) return avisar("dê um nome ao perfil", true); agir(c("perfil", "salvar", i.value)); i.value = ""; };
   $("#perfil-salvar").onclick = salvarPerfil;
   $("#perfil-nome").onkeydown = e => { if (e.key === "Enter") salvarPerfil(); };
@@ -1127,8 +1157,8 @@ async function iniciar(){
   $("#som-tecla").onclick = e => captarTecla(e.currentTarget, combo => agir(c("som_editar", somSel, "atalho", combo)));
   $("#som-remover").onclick = () => { const id = somSel; somSel = null; agir(c("som_editar", id, "remover", 0)); };
   // ajustes
-  $("#ch-inicio").onclick = () => agir(c("inicio", !S.inicio));
-  $("#ch-auto").onclick = () => agir(c("opcao", "auto_atualizar", !S.atualizacao.auto));
+  $("#ch-inicio").onclick = () => alternar(S, "inicio", v => c("inicio", v));
+  $("#ch-auto").onclick = () => alternar(S.atualizacao, "auto", v => c("opcao", "auto_atualizar", v));
   $("#atu-bt").onclick = () => { avisar("procurando atualização…"); agir(api.procurar_atualizacao()); };
   $("#nov-bt").onclick = () => api.reiniciar_para_atualizar();
   trocarAba(S.aba, false);
