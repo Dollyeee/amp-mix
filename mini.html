@@ -176,13 +176,19 @@ async function laco(){
   try { const q = await api.quadro("mini"); if (q.oculto) espera = 300; else { Q = q; if (!S || q.rev !== S.rev) await sincronizar(); } } catch (e) { espera = 300; }
   setTimeout(laco, espera);
 }
+// a janela pode ter mais pixels que o desenho (tela em 125%, 150%...): amplia tudo para caber na largura
+function ajustarZoom(){
+  const z = innerWidth / 370;  // o desenho foi feito para 370 px de largura
+  document.documentElement.style.zoom = Math.abs(z - 1) < 0.04 ? "" : z.toFixed(3);
+}
+addEventListener("resize", ajustarZoom); ajustarZoom();
 async function iniciar(){
   api = window.pywebview.api;
   await sincronizar();
   $("#mic").onclick = () => agir(S.mic.rodando ? c("alternar_mudo") : c("alternar_mic"));
   $("#teto").onclick = () => { S.nivelador.ligado = !S.nivelador.ligado; aplicar(); agir(c("nivelador", "ligado", S.nivelador.ligado)); };
   $("#abrir").onclick = () => api.abrir_principal();
-  addEventListener("blur", () => api.mini_fechar());
+  // fechar ao clicar fora fica com o app (aviso do Windows de que a janela deixou de ser a ativa)
   document.addEventListener("keydown", e => { if (e.key === "Escape") api.mini_fechar(); });
   document.addEventListener("contextmenu", e => e.preventDefault());
   requestAnimationFrame(visual); laco();

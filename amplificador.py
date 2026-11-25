@@ -42,10 +42,11 @@ try:  # copia o som de um programa para uma segunda saida (opcional)
 except Exception:
     duplicador = None
 
-VERSAO = "3.1"
+VERSAO = "3.1.1"
 TITULO = "AMP//MIX"
 TITULO_MINI = "AMP//MIX mini"
 EVENTO_MOSTRAR = "AmplificadorMic_mostrar_janela"
+MINI_TAM = (370, 540)  # mini-mixer, em pixels logicos
 TAXA = 48000
 TETO = 0.89  # -1 dBFS: o limitador nao deixa o sinal passar disso
 ALVO_MS = 30  # atraso de seguranca entre captura e reproducao
@@ -1572,12 +1573,13 @@ class App:
         self.janela.events.closing += self._ao_fechar
         # mini-mixer: janelinha sem borda que aparece junto do relogio
         self.mini = webview.create_window(
-            TITULO_MINI, recurso("mini.html"), js_api=api, width=370, height=540,
+            TITULO_MINI, recurso("mini.html"), js_api=api, width=MINI_TAM[0], height=MINI_TAM[1],
+            x=0, y=0,  # posicao manual: sem isso o Windows centraliza a janela ao mostrar
             frameless=True, easy_drag=False, on_top=True, hidden=True, resizable=False,
             background_color=nucleo.tema["fundo"], text_select=False,
         )
         self.mini.events.closing += self._ao_fechar_mini
-        self._t_mini = 0.0
+        self._t_mini = self._t_mostrou = 0.0
         self._criar_bandeja()
         threading.Thread(target=self._ouvir_outra_copia, name="instancia", daemon=True).start()
         nucleo.atalhos = Atalhos(self._atalho, lambda: nucleo.chamar(nucleo._mudou, False))
@@ -1610,6 +1612,7 @@ class App:
                 break
             time.sleep(0.1)
         self._barra_titulo()
+        self._vigiar_foco_mini()
         threading.Thread(target=self._icone_visivel_na_primeira_vez, daemon=True).start()
         if self.n.oculto:  # abriu direto na bandeja (inicio com o Windows)
             time.sleep(4)
@@ -1711,7 +1714,7 @@ class App:
 
     @staticmethod
     def _hwnd():
-        return ctypes.windll.user32.FindWindowW(None, TITULO)
+        return App._hwnd_janela(TITULO)
 
     def _barra_titulo(self):
         """Pinta a barra de titulo nativa do Windows com as cores do tema."""
@@ -1848,6 +1851,57 @@ class App:
         yield Item("Sair", lambda icone, item: self.sair())
 
     # --- mini-mixer --------------------------------------------------------
+    @staticmethod
+    def _user32():
+        u = ctypes.windll.user32
+        u.FindWindowW.restype = ctypes.c_void_p
+        u.GetDpiForWindow.argtypes = [ctypes.c_void_p]
+        u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        u.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        u.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+        u.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+        u.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        return u
+
+    @classmethod
+    def _hwnd_janela(cls, titulo):
+        """A janela do app com esse titulo. O Windows pode criar uma janela auxiliar com o mesmo
+        titulo (TabProxyWindow), entao confere o tipo: as do app sao 'WindowsForms10...'."""
+        u = cls._user32()
+        u.FindWindowExW.restype = ctypes.c_void_p
+        u.FindWindowExW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p]
+        u.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        hwnd, classe = None, ctypes.create_unicode_buffer(64)
+        for _ in range(20):
+            hwnd = u.FindWindowExW(None, hwnd, None, titulo)
+            if not hwnd:
+                return None
+            u.GetClassNameW(hwnd, classe, 64)
+            if classe.value.startswith("WindowsForms"):
+                return hwnd
+        return None
+
+    def _posicionar_mini(self):
+        """Antes de mostrar: tira o mini-mixer da barra de tarefas (e do Alt+Tab) e o coloca no canto,
+        para ele ja aparecer no lugar certo, sem pular nem piscar."""
+        u = self._user32()
+        hwnd = self._hwnd_janela(TITULO_MINI)
+        if not hwnd:
+            return None
+        estilo = u.GetWindowLongPtrW(hwnd, -20)
+        if not estilo & 0x80:  # WS_EX_TOOLWINDOW: janela de ferramenta, sem botao na barra
+            u.SetWindowLongPtrW(hwnd, -20, (estilo | 0x80) & ~0x40000)
+        escala = escala_da_tela()
+        area = wintypes.RECT()
+        u.SystemParametersInfoW(0x30, 0, ctypes.byref(area), 0)  # area util, sem a barra de tarefas
+        larg, alt = round(MINI_TAM[0] * escala), round(MINI_TAM[1] * escala)
+        # barra de tarefas escondida automaticamente: deixa o espaco onde ela aparece
+        folga = 12 if area.bottom < u.GetSystemMetrics(1) else 60
+        x, y = area.right - larg - round(12 * escala), area.bottom - alt - round(folga * escala)
+        u.SetWindowPos(hwnd, ctypes.c_void_p(-1), x, y, larg, alt, 0x0010)  # sempre por cima, sem ativar
+        return hwnd
+
     def alternar_mini(self):
         """Clique no icone da bandeja: abre (ou fecha) o mini-mixer no canto da tela."""
         if self.n.mini_visivel:
@@ -1856,28 +1910,32 @@ class App:
             return  # o proprio clique no icone acabou de fecha-lo (perdeu o foco)
         try:
             self.n.mini_visivel = True
+            self._t_mostrou = time.monotonic()
+            hwnd = self._posicionar_mini()
             self.mini.show()
-            u = ctypes.windll.user32
-            hwnd = 0
-            for _ in range(40):  # a janela leva um instante para existir de fato
-                hwnd = u.FindWindowW(None, TITULO_MINI)
-                if hwnd and u.IsWindowVisible(hwnd):
-                    break
-                time.sleep(0.025)
-            janela, area = wintypes.RECT(), wintypes.RECT()
-            u.GetWindowRect(hwnd, ctypes.byref(janela))
-            u.SystemParametersInfoW(0x30, 0, ctypes.byref(area), 0)  # area util, sem a barra de tarefas
-            larg, alt = janela.right - janela.left, janela.bottom - janela.top
-            escala = u.GetDpiForWindow(hwnd) / 96.0
-            # barra de tarefas escondida automaticamente: deixa o espaco onde ela aparece
-            folga = 12 if area.bottom < u.GetSystemMetrics(1) else 60
-            u.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
-                                       ctypes.c_int, ctypes.c_int, ctypes.c_uint]
-            u.SetWindowPos(hwnd, ctypes.c_void_p(-1), int(area.right - larg - 12 * escala),
-                           int(area.bottom - alt - folga * escala), 0, 0, 0x0001 | 0x0040)  # -1: sempre por cima
-            u.SetForegroundWindow(hwnd)
+            if hwnd:
+                self._user32().SetForegroundWindow(hwnd)
         except Exception:
             self.n.mini_visivel = False
+
+    def _vigiar_foco_mini(self):
+        """Fecha o mini-mixer quando a pessoa clica fora dele (o Windows avisa que ele deixou de ser
+        a janela ativa). Inclui o clique no proprio icone: ai o clique so confirma o fechamento."""
+        try:
+            from System import EventHandler
+
+            def perdeu_foco(remetente, evento):
+                if self.n.mini_visivel and time.monotonic() - self._t_mostrou > 0.25:
+                    threading.Thread(target=self.ocultar_mini, daemon=True).start()
+
+            for _ in range(100):  # a janela do mini-mixer e criada logo depois da principal
+                if self.mini.native is not None:
+                    break
+                time.sleep(0.05)
+            self._evento_foco = EventHandler(perdeu_foco)  # guarda a referencia (o .NET so guarda fraca)
+            self.mini.native.Deactivate += self._evento_foco
+        except Exception:
+            pass
 
     def ocultar_mini(self):
         if self.n.mini_visivel:
@@ -1901,7 +1959,7 @@ class App:
             from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel as Nivel
 
             alvo = Nivel.Low if baixa else Nivel.Normal
-            for janela in (self.janela, self.mini):
+            for janela in (self.janela,):  # o mini-mixer e pequeno e precisa abrir na hora
                 form = janela.native
                 controle = getattr(form, "webview", None) if form is not None else None
                 if controle is None:
@@ -1963,6 +2021,22 @@ class App:
                 janela.destroy()
             except Exception:
                 pass
+
+
+def escala_da_tela():
+    """Escala da tela configurada no Windows (1.5 = 150%). O app roda sem escala automatica, entao
+    o Windows nao a informa pelas funcoes normais; ela fica no registro do usuario."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop\WindowMetrics") as k:
+            dpi = int(winreg.QueryValueEx(k, "AppliedDPI")[0])
+        if 72 <= dpi <= 480:
+            return dpi / 96.0
+    except (OSError, ValueError):
+        pass
+    try:
+        return (ctypes.windll.user32.GetDpiForSystem() or 96) / 96.0
+    except Exception:
+        return 1.0
 
 
 def ja_aberto():
