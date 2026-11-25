@@ -40,7 +40,7 @@ try:  # copia o som de um programa para uma segunda saida (opcional)
 except Exception:
     duplicador = None
 
-VERSAO = "3.0"
+VERSAO = "3.0.1"
 TITULO = "AMP//MIC"
 TITULO_MINI = "AMP//MIC mini"
 TAXA = 48000
@@ -668,10 +668,18 @@ class Nucleo:
         self.roteador = mixer.Roteador()
         self.nivelador = mixer.Nivelador()
         self.nivelador.limite = 10 ** (float(cfg["nivelador"].get("limite_db", -12.0)) / 20)
-        self._listar_audio()
-        if cfg.get("entrada") and cfg.get("saida") and cfg.get("ligado", True) and self._selecao():
+        # se o microfone escolhido estiver desligado agora (headset sem fio), mantem a escolha
+        # e religa quando ele voltar, em vez de trocar por outro microfone
+        salvo = bool(cfg.get("entrada") and cfg.get("saida"))
+        self._listar_audio(manter=salvo)
+        if salvo and cfg.get("ligado", True):
             self.quer_mic = True
-            self._ligar()
+            if self._selecao():
+                self._ligar()
+            else:
+                self._t_religar = time.monotonic()
+                falta = self.entrada if not any(d[1] == self.entrada for d in self.entradas) else self.saida
+                self.erro, self.msg = True, f"desconectado: {falta}. Religo sozinho quando voltar"
         self.sincronizar()
         self.nivelador.ligar(bool(cfg["nivelador"].get("ligado")))
         self._registrar_atalhos()
