@@ -590,7 +590,15 @@ const NOMES_ATALHOS = {
   transmitir: "Ligar / desligar a transmissão", parar_sons: "Parar todos os efeitos sonoros",
 };
 let api = null, S = null, Q = {}, aba = "mic", soAtivos = false, verOcultos = false;
-const c = (acao, ...args) => api.c(acao, args);
+// cada chamada ao Python roda numa thread propria: em fila, os cliques chegam na ordem em que aconteceram
+let filaC = Promise.resolve();
+const c = (acao, ...args) => { const p = filaC.then(() => api.c(acao, args)); filaC = p.catch(() => {}); return p; };
+function nomeSaida(id){  // nome de qualquer saida, inclusive as ocultas da lista
+  if (!id) return "Padrão do Windows";
+  const d = S.destinos.find(x => x.id === id); if (d) return d.nome;
+  const t = S.pc.todas.find(x => x.id.toLowerCase() === id.toLowerCase());
+  return t ? (t.apelido || t.original) : "";
+}
 
 function tipoDisp(nome){
   const n = nome.toLowerCase();
@@ -820,9 +828,8 @@ function aplicarFaixas(){
     d.cp.style.visibility = S.duplicar && !f.sistema ? "" : "hidden";
     d.cp.classList.toggle("on", !!f.copia);
     d.oc.innerHTML = f.oculto ? ICONES.olho : ICONES.olho_x; d.oc.title = f.oculto ? "Voltar a mostrar" : "Ocultar da lista";
-    const dest = S.destinos.find(x => x.id === f.destino);
-    textoSel(d.sel, dest ? dest.nome : "Padrão do Windows");
-    d.copiaTxt = f.copia ? "＋ também em: " + ((S.destinos.find(x => x.id === f.copia) || {}).nome || "saída indisponível") + (f.copiando ? "" : " (aguardando)") : "";
+    textoSel(d.sel, nomeSaida(f.destino) || "outra saída");
+    d.copiaTxt = f.copia ? "＋ também em: " + (nomeSaida(f.copia) || "saída indisponível") + (f.copiando ? "" : " (aguardando)") : "";
     d.barra.definir(f.vol);
     if (iconesCache[f.chave] && !d.ico.firstElementChild){ d.ico.textContent = ""; const im = new Image(); im.src = iconesCache[f.chave]; d.ico.appendChild(im); }
     const esperado = anterior ? anterior.nextElementSibling : cont.firstElementChild;

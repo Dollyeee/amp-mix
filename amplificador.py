@@ -43,7 +43,7 @@ try:  # copia o som de um programa para uma segunda saida (opcional)
 except Exception:
     duplicador = None
 
-VERSAO = "3.1.2"
+VERSAO = "3.1.3"
 TITULO = "AMP//MIX"
 TITULO_MINI = "AMP//MIX mini"
 EVENTO_MOSTRAR = "AmplificadorMic_mostrar_janela"
@@ -1040,7 +1040,24 @@ class Nucleo:
     def _nome(self, id_disp, original):
         return (self.cfg["disp"].get(id_disp) or {}).get("nome") or original
 
+    def _nome_saida(self, id_disp):
+        """Nome de qualquer saida, inclusive as ocultas da lista (com o apelido, se houver)."""
+        if not id_disp:
+            return "padrão do Windows"
+        alvo = id_disp.lower()
+        return (next((n for i, n in self.destinos if i.lower() == alvo), None)
+                or next((self._nome(i, n) for i, n in self.todas_saidas if i.lower() == alvo), None)
+                or "outra saída")
+
+    def _id_saida(self, id_minusculo):
+        """Id original de uma saida (inclusive oculta) a partir do id em minusculas, ou ''."""
+        if not id_minusculo:
+            return ""
+        return next((i for i, _ in list(self.destinos) + list(self.todas_saidas) if i.lower() == id_minusculo), "")
+
     def ac_saida_pc(self, id_dispositivo):
+        if (id_dispositivo or "").lower() == self.saida_pc:
+            return self._ok()  # ja e a saida atual: nao mexe em nada
         try:
             sistema.definir_saida_padrao(id_dispositivo)
             nome = next((self._nome(i, n) for i, n in self.todas_saidas if i == id_dispositivo), "")
@@ -1107,7 +1124,7 @@ class Nucleo:
         faixa = self._faixa(chave)
         if not faixa:
             return self._ok()
-        nome = next((n for i, n in self.destinos if i == id_dispositivo), "padrão do Windows")
+        nome = self._nome_saida(id_dispositivo)
         try:
             self._rotear(faixa, id_dispositivo)
             resultado = self._ok(f"{faixa.nome} agora sai em: {nome}")
@@ -1139,7 +1156,7 @@ class Nucleo:
         if erro:
             return self._falha(erro)
         faixa = self._faixa(chave)
-        nome = next((n for i, n in self.destinos if i == id_dispositivo), "")
+        nome = self._nome_saida(id_dispositivo)
         return self._ok(f"{faixa.nome if faixa else chave} também sai em: {nome}" if id_dispositivo
                         else "cópia para a segunda saída desligada")
 
@@ -1207,7 +1224,7 @@ class Nucleo:
                 "saida": next((i for i, _ in self.todas_saidas if i.lower() == self.saida_pc), None),
                 "faixas": {
                     f.chave: {"vol": round(self.nivelador.volume_base(f), 3), "mudo": f.mudo(),
-                              "destino": next((i for i, _ in self.destinos if i.lower() == self.rotas.get(f.chave)), "")}
+                              "destino": self._id_saida(self.rotas.get(f.chave))}
                     for f in self.faixas
                 },
             }
@@ -1222,9 +1239,10 @@ class Nucleo:
             self._mudou()
             return self._ok(f'perfil "{perfil["nome"]}" apagado')
         try:
-            if perfil.get("saida") and any(i == perfil["saida"] for i, _ in self.todas_saidas):
-                sistema.definir_saida_padrao(perfil["saida"])
-            destinos = {i for i, _ in self.destinos}
+            saida = perfil.get("saida")
+            if saida and saida.lower() != self.saida_pc and any(i == saida for i, _ in self.todas_saidas):
+                sistema.definir_saida_padrao(saida)
+            destinos = {i for i, _ in self.destinos} | {i for i, _ in self.todas_saidas}  # ocultas inclusive
             for chave, dados in (perfil.get("faixas") or {}).items():
                 faixa = self._faixa(chave)
                 if not faixa:
@@ -1474,7 +1492,7 @@ class Nucleo:
                     "chave": f.chave, "nome": f.nome, "vol": round(nv.volume_base(f), 3), "mudo": f.mudo(),
                     "ativo": f.ativo, "sistema": f.sistema, "oculto": f.chave in ocultos,
                     "roteavel": bool(self.roteador.disponivel and f.pids),
-                    "destino": next((i for i, _ in self.destinos if i.lower() == self.rotas.get(f.chave)), ""),
+                    "destino": self._id_saida(self.rotas.get(f.chave)),
                     "copia": cfg["duplicar"].get(f.chave, ""), "copiando": f.chave in self.dups,
                 }
                 for f in self.faixas

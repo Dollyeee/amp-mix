@@ -47,5 +47,6 @@ Se o **Voicemeeter** estiver instalado, o app mostra um aviso: os dois disputam 
 
 - Rodar pelo código: `pip install -r requirements.txt`, `pip install --no-deps pyrnnoise==0.4.6` e `python amplificador.py`.
 - Gerar os executáveis: `compilar.bat` (app) e depois `compilar_instalador.bat` (instalador).
+- **Testes**: `python testes\rodar.py` (uns 5 minutos; `--rede` inclui os downloads do instalador, `--carga` repete o teste de pipocadas com o processador a 100%). Precisa do VB-CABLE e do *Steam Streaming Speakers*, para onde vai todo o som dos testes. O app aberto é fechado e reaberto no fim. Uma janela de teste clica sozinha, então não use o teclado nesse tempo. O que os testes mudam no Windows é conferido e devolvido no fim.
 - **Publicar uma versão nova**: aumente `VERSAO` em `amplificador.py` e rode `publicar.bat "o que mudou"`. O script compila, envia o código e cria a versão no GitHub com os dois executáveis; os apps instalados se atualizam sozinhos.
 - **Site** (pasta `docs/`, publicado no GitHub Pages): `python gerar_site.py` refaz a demonstração a partir da interface atual e tira as fotos de cada aba.

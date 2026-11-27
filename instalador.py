@@ -556,26 +556,21 @@ def baixar_vbcable(pasta, r):
     return setup
 
 
-def _restaurar_padroes(r, saida_antes, entrada_antes, segundos=12):
-    """O VB-CABLE vira o padrao sozinho ao ser instalado: volta ao que era."""
+def _restaurar_padroes(r, guardados, segundos=12):
+    """O VB-CABLE vira o padrao sozinho ao ser instalado: volta cada papel (sons,
+    multimidia e chamadas, de saida e de microfone) ao que era."""
     restaurou = set()
     for _ in range(segundos):
-        for rotulo, ler, antes in (
-            ("saída de som", sistema.saida_padrao, saida_antes),
-            ("microfone", sistema.entrada_padrao, entrada_antes),
-        ):
-            if not antes:
-                continue
-            atual = ler()
-            if atual and atual != antes:
-                try:
-                    sistema.definir_padrao(antes)
-                    if rotulo not in restaurou:
-                        restaurou.add(rotulo)
-                        r.log(f"O VB-CABLE tinha virado o padrão de {rotulo}: restaurei o seu.", "ok")
-                except Exception as erro:
-                    r.log(f"Não consegui restaurar o padrão de {rotulo} ({erro}). "
-                          "Confira em Configurações > Sistema > Som.", "aviso")
+        try:
+            for fluxo, _papel in sistema.restaurar_padroes(guardados):
+                rotulo = "microfone" if fluxo else "saída de som"
+                if rotulo not in restaurou:
+                    restaurou.add(rotulo)
+                    r.log(f"O VB-CABLE tinha virado o padrão de {rotulo}: restaurei o seu.", "ok")
+        except Exception as erro:
+            r.log(f"Não consegui restaurar os dispositivos padrão ({erro}). "
+                  "Confira em Configurações > Sistema > Som.", "aviso")
+            return
         time.sleep(1)
     if not restaurou:
         r.log("Dispositivos de som padrão conferidos: continuam os mesmos.", "ok")
@@ -591,8 +586,8 @@ def cuidar_vbcable(r, seco=False):
         r.log("VB-CABLE não encontrado.", "info")
         r.log(f"baixar o pacote mais novo listado em {URL_VBCABLE}, extrair numa pasta temporária", "seco")
         r.log(f"conferir a assinatura de {SETUP_VBCABLE} (Valid + BUREL VINCENT / VB-Audio)", "seco")
-        r.log(f"anotar os dispositivos padrão (saída={sistema.saida_padrao()}, "
-              f"microfone={sistema.entrada_padrao()})", "seco")
+        r.log(f"anotar os dispositivos padrão de cada papel (saída={sistema.saida_padrao()}, "
+              f"microfone={sistema.entrada_padrao()}, e os de chamadas)", "seco")
         r.log(f'rodar "{SETUP_VBCABLE} -i -h" como administrador (UAC) e esperar terminar', "seco")
         r.log("restaurar os dispositivos padrão de saída e de microfone", "seco")
         return True
@@ -612,7 +607,7 @@ def cuidar_vbcable(r, seco=False):
             r.log(AVISO_VBCABLE, "aviso")
             return False
 
-        saida_antes, entrada_antes = sistema.saida_padrao(), sistema.entrada_padrao()
+        padroes_antes = sistema.padroes()
         r.log("Instalando o driver VB-CABLE: o Windows vai pedir permissão de administrador...")
         r.status("Aguardando a instalação do VB-CABLE...")
         resultado, codigo = rodar_elevado(setup, "-i -h", os.path.dirname(setup))
@@ -633,7 +628,7 @@ def cuidar_vbcable(r, seco=False):
             if motivo:
                 break
             time.sleep(1)
-        _restaurar_padroes(r, saida_antes, entrada_antes)
+        _restaurar_padroes(r, padroes_antes)
         r.status("")
         if motivo:
             r.log(f"VB-CABLE instalado ({motivo}).", "ok")

@@ -116,10 +116,11 @@ def entrada_padrao():
     return _padrao(1)
 
 
-def _padrao(fluxo):
+def _padrao(fluxo, papel=0):
+    """papel: 0 = sons/console, 1 = multimidia, 2 = comunicacao (chamadas)."""
     try:
         enum = comtypes.CoCreateInstance(_CLSID_ENUMERADOR, IMMDeviceEnumerator, comtypes.CLSCTX_ALL)
-        ponteiro = enum.GetDefaultAudioEndpoint(fluxo, 0).GetId()
+        ponteiro = enum.GetDefaultAudioEndpoint(fluxo, papel).GetId()
         try:
             return ctypes.wstring_at(ponteiro)
         finally:
@@ -128,17 +129,44 @@ def _padrao(fluxo):
         return None
 
 
-def definir_saida_padrao(id_dispositivo):
-    """Torna o dispositivo o padrao para tudo (sons, multimidia e comunicacao).
+def _politica():
+    return comtypes.CoCreateInstance(_CLSID_POLITICA, IPolicyConfig, comtypes.CLSCTX_ALL)
 
-    Serve para reproducao e para gravacao: o id diz de que tipo ele e.
+
+def definir_saida_padrao(id_dispositivo):
+    """Torna o dispositivo o padrao de sons e multimidia.
+
+    O padrao de comunicacao (chamadas) so acompanha se ja era o mesmo aparelho: quem
+    separou um headset para chamadas continua com ele; quem usa um aparelho so (fone,
+    TV) troca tudo junto. Serve para reproducao e para gravacao: o id diz o tipo.
     """
-    politica = comtypes.CoCreateInstance(_CLSID_POLITICA, IPolicyConfig, comtypes.CLSCTX_ALL)
-    for papel in (0, 1, 2):
+    fluxo = 1 if id_dispositivo.startswith("{0.0.1.") else 0
+    principal, chamadas = _padrao(fluxo, 0), _padrao(fluxo, 2)
+    junto = not chamadas or not principal or chamadas.lower() == principal.lower()
+    politica = _politica()
+    for papel in (0, 1, 2) if junto else (0, 1):
         politica.SetDefaultEndpoint(id_dispositivo, papel)
 
 
 definir_padrao = definir_saida_padrao
+
+
+def padroes():
+    """Todos os padroes do Windows: {(fluxo, papel): id}. Para guardar e restaurar depois."""
+    return {(f, p): _padrao(f, p) for f in (0, 1) for p in (0, 1, 2)}
+
+
+def restaurar_padroes(guardados):
+    """Volta cada papel ao dispositivo guardado por padroes(). Devolve os que mudaram."""
+    mudou = []
+    politica = None
+    for (fluxo, papel), alvo in guardados.items():
+        atual = _padrao(fluxo, papel)
+        if alvo and (atual or "").lower() != alvo.lower():
+            politica = politica or _politica()
+            politica.SetDefaultEndpoint(alvo, papel)
+            mudou.append((fluxo, papel))
+    return mudou
 
 # --- icone sempre visivel na barra de tarefas (Windows 11) ------------------
 _CHAVE_ICONES = r"Control Panel\NotifyIconSettings"
