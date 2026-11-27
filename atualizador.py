@@ -59,6 +59,15 @@ def consultar():
     }
 
 
+def notas_da_versao(versao):
+    """Texto que acompanha a versao publicada (o que mudou), ou '' se nao houver."""
+    url = f"https://api.github.com/repos/{REPO}/releases/tags/v{versao}"
+    pedido = urllib.request.Request(url, headers={"User-Agent": AGENTE, "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(pedido, timeout=15) as r:
+        dados = json.loads(r.read().decode("utf-8"))
+    return str(dados.get("body") or "").strip()[:2000]
+
+
 def _sha256(caminho):
     h = hashlib.sha256()
     with open(caminho, "rb") as f:

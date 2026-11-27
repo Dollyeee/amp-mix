@@ -28,12 +28,15 @@ Requisitos: Windows 10 (versão 2004 ou mais nova) ou Windows 11.
 |---|---|
 | **Microfone amplificado** | Até +40 dB com limitador. A voz tratada sai no **CABLE Output**, que os outros programas usam como microfone. |
 | **Redutor de ruído com IA** | RNNoise: tira ventilador, chiado e teclado inclusive durante a fala. Nos testes, o ruído nas pausas caiu de −30 para −58 dB (ventilador) e de −36 para −75 dB (teclado). |
-| **Tratamento da voz** | Portão de ruído, ganho automático, corte de graves, equalizador de 3 bandas, retorno e teste de voz (grava 5 s e toca de volta). |
+| **Tratamento da voz** | Tira-chiado (aprende o fundo constante do microfone e tira só ele, cerca de 13 dB a menos sem mexer na voz), portão de ruído, ganho automático, corte de graves, equalizador de 3 bandas, retorno e teste de voz (grava 5 s e toca de volta). |
+| **Aperte para falar e efeitos** | O microfone só abre segurando uma tecla ou o botão lateral do mouse, em qualquer app. Efeitos de voz: grave, fina, robô e eco. |
 | **Mixer por programa** | Volume, mudo e saída de cada programa; um programa pode tocar em duas saídas ao mesmo tempo. |
 | **Teto de volume** | Abaixa na hora o programa que passar do limite (vídeo alto, grito na chamada) e devolve aos poucos. |
-| **Fone ↔ TV** | Troca a saída do PC com um clique, com apelidos, dispositivos ocultos e perfis ("Jogo", "Filme"). |
-| **Soundboard** | Efeitos que tocam dentro do microfone virtual, com atalho de teclado. |
-| **Bandeja** | Mini-mixer no clique do ícone, atalhos globais, início com o Windows. |
+| **Abaixa quando falam** | Enquanto alguém fala no Discord (ou no programa escolhido), o jogo e a música descem e voltam quando a pessoa para. |
+| **Fone ↔ TV** | Troca a saída do PC com um clique, com apelidos, dispositivos ocultos e perfis ("Jogo", "Filme"). Um perfil pode entrar sozinho quando um programa abre e sair quando ele fecha. |
+| **Soundboard e clipes** | Efeitos que tocam dentro do microfone virtual, com atalho de teclado. Um atalho salva os últimos 30 s do som do PC (com a sua voz), e o clipe pode virar efeito. |
+| **Bandeja** | Mini-mixer no clique do ícone, roda do mouse no ícone para o volume geral, atalhos globais, início com o Windows. Avisa quando o microfone desconecta e volta. |
+| **Ajuda** | "Gerar diagnóstico" cria um arquivo na Área de Trabalho com tudo o que ajuda a achar um problema. |
 
 <p align="center">
   <img src="docs/assets/tela-mixer.webp" width="270" alt="Aba Mixer">

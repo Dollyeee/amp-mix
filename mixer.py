@@ -284,24 +284,33 @@ class Mestre:
 
 
 class Nivelador:
-    """Teto de volume: abaixa na hora o programa que passar do limite.
+    """Mexe sozinho no volume de cada programa, numa thread propria (a cada ~15 ms).
 
-    O medidor do Windows le o som ANTES do volume do programa, entao basta
-    manter volume <= limite / pico. Uma thread propria confere os picos a cada
-    ~15 ms; quem esta em silencio e conferido com menos frequencia. O volume
-    geral serve de rede de seguranca para um programa que acabou de abrir e
-    ainda nao esta na lista.
+    - Teto (`ligado`): abaixa na hora o programa que passar do limite. O medidor do
+      Windows le o som ANTES do volume do programa, entao basta manter
+      volume <= limite / pico. Quem esta em silencio e conferido com menos frequencia.
+      O volume geral serve de rede de seguranca para um programa que acabou de abrir.
+    - Abaixar ao falarem (`abaixar`): enquanto o programa `fonte` (o Discord) toca voz,
+      os outros descem `quanto` e voltam devagar quando a voz para.
+    Os dois partem do volume escolhido pelo usuario (`base`), que e o que a tela mostra.
     """
 
     PASSO = 0.015
     SOLTURA = 0.45  # segundos para o volume voltar depois do pico
     FOLGA_MESTRE = 1.25
+    LIMIAR_VOZ = 0.02  # pico na fonte que conta como alguem falando (~ -34 dB)
+    SEGURA_VOZ = 0.35  # continua abaixado entre uma palavra e outra
+    DESCE, SOBE = 0.06, 0.6  # constantes de tempo para abaixar e para voltar
 
     def __init__(self):
         import threading
 
         self.ligado = False
         self.limite = 0.25  # pico maximo (0..1) depois do volume
+        self.abaixar = False
+        self.fonte = "discord.exe"  # quem fala: os outros abaixam
+        self.quanto = 10 ** (-12 / 20)
+        self.voz_agora = False  # alguem falando na fonte agora (para a tela)
         self.faixas = []
         self.mestre = None
         self.base = {}  # chave -> volume escolhido pelo usuario
@@ -309,14 +318,20 @@ class Nivelador:
         self._env = {}
         self._aplicado = {}
         self._quente = {}
+        self._mult = {}
+        self._duck, self._t_voz, self._t_duck = 1.0, 0.0, 0.0
         self._fim = False
         threading.Thread(target=self._laco, name="nivelador", daemon=True).start()
+
+    @property
+    def gerenciando(self):
+        return self.ligado or self.abaixar
 
     def definir_fontes(self, faixas, mestre):
         """Chamado a cada releitura do Windows (os objetos de audio mudam)."""
         for f in list(faixas) + ([mestre] if mestre else []):
             atual = f.volume()
-            if f.chave not in self.base or not self.ligado:
+            if f.chave not in self.base or not self.gerenciando:
                 self.base[f.chave] = atual
             elif self.fator.get(f.chave, 1.0) > 0.99 and abs(atual - self._aplicado.get(f.chave, atual)) > 0.02:
                 self.base[f.chave] = atual  # o usuario mexeu no volume por fora do app
@@ -324,25 +339,44 @@ class Nivelador:
         self.faixas, self.mestre = faixas, mestre
 
     def volume_base(self, fonte):
-        return self.base.get(fonte.chave, fonte.volume()) if self.ligado else fonte.volume()
+        return self.base.get(fonte.chave, fonte.volume()) if self.gerenciando else fonte.volume()
 
     def definir_volume(self, fonte, valor):
         valor = min(max(float(valor), 0.0), 1.0)
         self.base[fonte.chave] = valor
-        if not self.ligado:
+        if not self.gerenciando:
             fonte.aplicar(valor)
             self._aplicado[fonte.chave] = valor
+        else:
+            self._mult.pop(fonte.chave, None)  # a thread reaplica ja na proxima volta
+
+    def _mudar_modo(self, antes):
+        if self.gerenciando and not antes:  # comecou a mexer: guarda o volume de cada um
+            for f in list(self.faixas) + ([self.mestre] if self.mestre else []):
+                self.base[f.chave] = self._aplicado[f.chave] = f.volume()
+            self._env.clear()
+            self._mult.clear()
+        elif antes and not self.gerenciando:
+            self.restaurar()
 
     def ligar(self, ligado):
         if ligado == self.ligado:
             return
+        antes = self.gerenciando
         if ligado:
-            for f in list(self.faixas) + ([self.mestre] if self.mestre else []):
-                self.base[f.chave] = self._aplicado[f.chave] = f.volume()
             self._env.clear()
         self.ligado = ligado
-        if not ligado:
-            self.restaurar()
+        self._mult.clear()
+        self._mudar_modo(antes)
+
+    def ligar_abaixar(self, ligado):
+        if ligado == self.abaixar:
+            return
+        antes = self.gerenciando
+        self.abaixar = ligado
+        self._duck, self.voz_agora = 1.0, False
+        self._mult.clear()
+        self._mudar_modo(antes)
 
     def restaurar(self):
         """Devolve todos os volumes ao valor escolhido pelo usuario."""
@@ -357,20 +391,24 @@ class Nivelador:
     def reducao_db(self, chave):
         import math
 
-        fator = self.fator.get(chave, 1.0) if self.ligado else 1.0
+        fator = self.fator.get(chave, 1.0) if self.gerenciando else 1.0
         return -20.0 * math.log10(max(fator, 1e-3)) if fator < 0.995 else 0.0
 
-    def _nivelar(self, fonte, limite, agora, dt):
+    def _nivelar(self, fonte, limite, mult, agora, dt):
+        """limite: teto (None = sem teto); mult: quanto abaixar por alguem estar falando (1 = nada)."""
         c = fonte.chave
         base = self.base.get(c)
         if base is None:
             return
-        pico = fonte.pico()
-        if pico > 0.001:
-            self._quente[c] = agora
-        env = max(pico, self._env.get(c, 0.0) * (2.718281828 ** (-dt / self.SOLTURA)))
-        self._env[c] = env
-        alvo = min(base, limite / env) if env > 1e-4 else base
+        alvo = base * mult
+        if limite is not None:
+            pico = fonte.pico()
+            if pico > 0.001:
+                self._quente[c] = agora
+            env = max(pico, self._env.get(c, 0.0) * (2.718281828 ** (-dt / self.SOLTURA)))
+            self._env[c] = env
+            if env > 1e-4:
+                alvo = min(alvo, limite / env)
         if base > 0.0:
             alvo = max(alvo, 0.01)
         atual = self._aplicado.get(c, base)
@@ -379,6 +417,26 @@ class Nivelador:
             self._aplicado[c] = alvo
         self.fator[c] = alvo / base if base > 0 else 1.0
 
+    def _abaixamento(self, agora):
+        """Quanto os outros programas descem agora porque alguem esta falando na fonte."""
+        import math
+
+        if not self.abaixar:
+            self._duck, self.voz_agora = 1.0, False
+            return 1.0
+        pico = max((f.pico() for f in self.faixas if f.chave == self.fonte), default=0.0)
+        if pico > self.LIMIAR_VOZ:
+            self._t_voz = agora
+        self.voz_agora = agora - self._t_voz < self.SEGURA_VOZ
+        alvo = self.quanto if self.voz_agora else 1.0
+        dt = min(agora - self._t_duck, 0.2) if self._t_duck else self.PASSO
+        self._t_duck = agora
+        tau = self.DESCE if alvo < self._duck else self.SOBE
+        self._duck += (alvo - self._duck) * (1 - math.exp(-dt / tau))
+        if abs(self._duck - alvo) < 0.003:
+            self._duck = alvo
+        return self._duck
+
     def _laco(self):
         import time
 
@@ -386,20 +444,26 @@ class Nivelador:
         volta, ultimos = 0, {}
         while not self._fim:
             time.sleep(self.PASSO)
-            if not self.ligado:
+            if not self.gerenciando:
+                self._t_duck = 0.0
                 continue
             volta += 1
             agora = time.monotonic()
             try:
+                duck = self._abaixamento(agora)
+                limite = self.limite if self.ligado else None
                 for f in self.faixas:
-                    quente = agora - self._quente.get(f.chave, 0.0) < 2.0
-                    if not quente and volta % 4:
-                        continue  # em silencio: confere 1 a cada 4 voltas
-                    self._nivelar(f, self.limite, agora, agora - ultimos.get(f.chave, agora - self.PASSO))
+                    mult = 1.0 if f.chave == self.fonte else duck
+                    mudou = abs(mult - self._mult.get(f.chave, -1.0)) > 0.002
+                    quente = limite is not None and agora - self._quente.get(f.chave, 0.0) < 2.0
+                    if not (mudou or quente) and volta % 4:
+                        continue  # em silencio e sem mudanca: confere 1 a cada 4 voltas
+                    self._nivelar(f, limite, mult, agora, agora - ultimos.get(f.chave, agora - self.PASSO))
+                    self._mult[f.chave] = mult
                     ultimos[f.chave] = agora
-                if self.mestre is not None:
+                if self.mestre is not None and limite is not None:
                     c = self.mestre.chave
-                    self._nivelar(self.mestre, min(1.0, self.limite * self.FOLGA_MESTRE), agora,
+                    self._nivelar(self.mestre, min(1.0, self.limite * self.FOLGA_MESTRE), 1.0, agora,
                                   agora - ultimos.get(c, agora - self.PASSO))
                     ultimos[c] = agora
             except Exception:

@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 import traceback
-from ctypes import c_void_p
+from ctypes import c_void_p, wintypes
 
 import numpy as np
 import psutil
@@ -40,14 +40,19 @@ tmp = comum.pasta_temporaria("interface")
 a.PASTA_CFG, a.ARQ_CONFIG = tmp, tmp / "config.json"
 a.ARQ_CONFIG.write_text(json.dumps({"entrada": mic, "saida": saida_teste, "ligado": True, "aba": "mic"}), encoding="utf-8")
 TOM = comum.tom_isolado(segundos=400)
+a.sistema.pasta_area_de_trabalho = a.sistema.pasta_documentos = lambda: str(tmp)  # diagnostico e clipes na pasta de teste
+a.mostrar_no_explorer = lambda caminho: None
 efeito = tmp / "efeito_teste.wav"
 t = np.arange(48000) / 48000
 sf.write(efeito, (0.3 * np.sin(2 * np.pi * 300 * t)).astype(np.float32), 48000)
 
 n = a.Nucleo()
 n.chamar(n.preparar)
+comum.isolar_nivelador(n)  # o teto e o abaixar so mexem no tom de teste
 a.ja_aberto()  # segura a "instancia unica" (para o teste da segunda copia)
 app = a.App(n)
+economia_real = app.economia
+app.economia = lambda: 0  # o teste roda atras de outras janelas: a tela precisa desenhar mesmo assim
 u = ctypes.windll.user32
 u.FindWindowW.restype = c_void_p
 u.IsWindowVisible.argtypes = [c_void_p]
@@ -125,6 +130,20 @@ def roteiro():
         check("IA processando o microfone (probabilidade de voz chega na tela)", q.get("voz") is not None, q.get("voz"))
         js("T.clicar('#ch-ia')")
         check("redutor com IA desliga", esperar(lambda: not m.ia))
+        js("T.clicar('#ch-chiado')")
+        check("tirar chiado liga", esperar(lambda: m.chiado))
+        js("T.clicar('#ch-chiado')")
+        check("tirar chiado desliga", esperar(lambda: not m.chiado))
+        js("T.clicar('#sel-efeito')")
+        r = js("T.pop('Robô')")
+        check("efeito de voz pela lista (Robô)", r == "ok" and esperar(lambda: m.efeito.tipo == "robo"), r)
+        check("lista de efeito mostra o escolhido", esperar(lambda: js("document.querySelector('#sel-efeito .t').textContent") == "Robô"))
+        js("T.clicar('#sel-efeito')"); js("T.pop('Nenhum')")
+        check("efeito de voz desliga", esperar(lambda: m.efeito.tipo == ""))
+        js("T.clicar('#ch-ptt')")
+        check("aperte para falar sem tecla: liga e pede a tecla", esperar(lambda: m.ptt) and esperar(lambda: "ESCOLHA A TECLA" in (js("document.querySelector('#st-ptt').textContent") or "")))
+        js("T.clicar('#ch-ptt')")
+        check("aperte para falar desliga", esperar(lambda: not m.ptt))
         js("T.clicar('#ch-gate')")
         esperar(lambda: m.gate)
         js("T.arrastar('#b-gate', 0.5)")
@@ -232,11 +251,34 @@ def roteiro():
         check("teto aparece na linha do programa", esperar(lambda: "TETO" in (js(f"{linha}.querySelector('.nm small').textContent") or ""), 3))
         js("T.clicar('#ch-teto')")
         check("teto desligado devolve o volume", esperar(lambda: f.volume() > 0.98, 3), round(f.volume(), 3))
+        js("T.clicar('#sel-fonte')")
+        itens = js("[...document.querySelectorAll('#pop button')].map(b => b.textContent).join('|')") or ""
+        js("fecharPop()")
+        check("abaixar: lista de quem fala traz os programas abertos", "Python" in itens, itens[:120])
+        n.chamar(n.ac_abaixar, "fonte", comum.EXE_TOM)  # "Python" pode ser outro programa seu: escolhe pelo identificador
+        check("abaixar: quem fala aparece na tela", esperar(lambda: js("document.querySelector('#sel-fonte .t').textContent") == f.nome))
+        js("T.arrastar('#b-abaixar', 0.5)")
+        check("abaixar: quanto, pela barra (~-16 dB)", esperar(lambda: abs(n.cfg["abaixar"].get("db", 0) + 16.5) <= 1.5), n.cfg["abaixar"].get("db"))
+        js("T.clicar('#ch-abaixar')")
+        check("abaixar ao falarem liga", esperar(lambda: n.nivelador.abaixar))
+        check("tela mostra que alguem esta falando (o tom toca sem parar)", esperar(lambda: "FALANDO" in (js("document.querySelector('#st-abaixar').textContent") or ""), 3))
+        js("T.clicar('#ch-abaixar')")
+        check("abaixar ao falarem desliga", esperar(lambda: not n.nivelador.abaixar))
+        n.chamar(n.ac_abaixar, "fonte", "discord.exe")
         js("T.valor('#perfil-nome', 'Teste UI'); T.clicar('#perfil-salvar')")
         check("salvar perfil", esperar(lambda: any(p["nome"] == "Teste UI" for p in n.cfg["perfis"])))
         check("perfil aparece na tela", esperar(lambda: js("[...document.querySelectorAll('#perfis .perfil')].some(p => p.textContent.includes('Teste UI'))")))
         js("T.clicar([...document.querySelectorAll('#perfis .perfil')].find(p => p.textContent.includes('Teste UI')).firstChild)")
         check("aplicar perfil", esperar(lambda: "aplicado" in n.msg), n.msg)
+        js("T.clicar([...document.querySelectorAll('#perfis .perfil')].find(p => p.textContent.includes('Teste UI')).children[1])")
+        itens = js("[...document.querySelectorAll('#pop button')].map(b => b.textContent).join('|')") or ""
+        js("fecharPop()")
+        check("perfil automatico: o raio lista os programas", "Sem automático" in itens and "Quando abrir: Python" in itens, itens[:120])
+        k = next(i for i, p in enumerate(n.cfg["perfis"]) if p["nome"] == "Teste UI")
+        n.chamar(n.ac_perfil, "auto", [k, comum.EXE_TOM])
+        check("perfil automatico: o programa aparece no perfil", esperar(lambda: "Python" in (js("[...document.querySelectorAll('#perfis .perfil')].find(p => p.textContent.includes('Teste UI')).firstChild.textContent") or "")))
+        check("perfil automatico entra (o programa ja esta aberto)", esperar(lambda: n._auto is not None, 5))
+        check("perfil ativo aparece destacado", esperar(lambda: js("!!document.querySelector('#perfis .perfil.ativo')"), 3))
         js("T.clicar([...document.querySelectorAll('#perfis .perfil')].find(p => p.textContent.includes('Teste UI')).lastChild)")
         check("apagar perfil", esperar(lambda: not any(p["nome"] == "Teste UI" for p in n.cfg["perfis"])))
 
@@ -324,10 +366,31 @@ def roteiro():
         js("T.clicar('#atu-bt')")
         check("procurar atualizacao responde", esperar(lambda: bool(n.atualizacao["status"]), 15), n.atualizacao["status"])
         check("texto de status de atualizacao sem HTML injetado", js("document.querySelector('#atu-txt').children.length") == 1)
+        js("T.clicar('#ch-clipe')")
+        check("clipes: guardar os ultimos 30 s liga", esperar(lambda: n.gravador is not None and n.gravador.ativo, 3))
+        check("clipes: tela mostra o atalho de salvar", esperar(lambda: "Ctrl+Alt" in (js("document.querySelector('#st-clipe').textContent") or ""), 3))
+        time.sleep(1.5)
+        r = n.chamar(n.disparar_atalho, "salvar_clipe")
+        check("clipes: o atalho salva o arquivo", n.ultimo_clipe and os.path.exists(n.ultimo_clipe), r)
+        js("trocarAba('sons', true)")
+        check("clipes: aba sons mostra o ultimo", esperar(lambda: os.path.basename(n.ultimo_clipe) in (js("document.querySelector('#clipe-txt').textContent") or "")))
+        js("T.clicar('#clipe-add')")
+        check("clipes: o ultimo vira efeito do soundboard", esperar(lambda: any(s["caminho"] == n.ultimo_clipe for s in n.cfg["sons"])))
+        sid = next(s["id"] for s in n.cfg["sons"] if s["caminho"] == n.ultimo_clipe)
+        n.chamar(n.ac_som_editar, sid, "remover", 0)
+        js("trocarAba('ajustes', true)")
+        js("T.clicar('#ch-clipe')")
+        check("clipes: desliga e para de guardar", esperar(lambda: n.gravador is None, 3))
+        js("T.clicar('#diag-bt')")
+        check("diagnostico pelo botao gera o arquivo", esperar(lambda: any(tmp.glob("AMP-MIX diagn*")), 5))
+        n.chamar(n.definir_novidades, "9.9", "• primeira novidade\n• segunda novidade")
+        check("novidades da versao aparecem no topo", esperar(lambda: js("document.body.classList.contains('notas') && document.querySelector('#notas-txt').textContent.includes('segunda novidade')")))
+        js("T.clicar('#notas-x')")
+        check("novidades fecham no X", esperar(lambda: n.novidades is None and js("!document.body.classList.contains('notas')")))
 
         # ===== MINI-MIXER E BANDEJA =====
         app.bandeja()  # o clique no icone da bandeja chama o item padrao
-        check("clique no icone abre o mini-mixer", esperar(lambda: n.mini_visivel and u.IsWindowVisible(c_void_p(u.FindWindowW(None, a.TITULO_MINI))), 3))
+        check("clique no icone abre o mini-mixer", esperar(lambda: n.mini_visivel and u.IsWindowVisible(c_void_p(a.App._hwnd_janela(a.TITULO_MINI))), 3))
         time.sleep(2)
         check("mini-mixer lista saidas e volumes", (js("document.querySelectorAll('.linha').length", app.mini) or 0) >= 2 and (js("document.querySelectorAll('.disp').length", app.mini) or 0) >= 2)
         antes_mudo = m.mudo
@@ -338,8 +401,42 @@ def roteiro():
         js("Element.prototype.setPointerCapture=function(){}; (function(){const b=linhas.get('tom_teste.exe').barra, r=b.getBoundingClientRect(), o={bubbles:true,clientX:r.left+r.width*0.4,clientY:r.top+r.height/2,pointerId:7,buttons:1}; b.dispatchEvent(new PointerEvent('pointerdown',o)); b.dispatchEvent(new PointerEvent('pointerup',Object.assign({},o,{buttons:0})));})()", app.mini)
         check("mini-mixer: volume do programa", esperar(lambda: abs(f.volume() - 0.4) <= 0.03), round(f.volume(), 3))
         n.chamar(n.ac_faixa_volume, "tom_teste.exe", 1.0)
+        check("com o mini-mixer na frente, a janela principal anima menos", esperar(lambda: economia_real() == 1, 2), economia_real())
         u.SetForegroundWindow(c_void_p(a.App._hwnd_janela(a.TITULO)))  # outra janela ganha o foco, como um clique fora
         check("mini-mixer fecha ao perder o foco", esperar(lambda: not n.mini_visivel, 2))
+        check("janela principal na frente: anima normal", esperar(lambda: economia_real() == 0, 2), economia_real())
+        ponte = a.Api(n)
+        ponte._app = app
+        check("tela recebe o nivel de economia", ponte.quadro("mic").get("eco") == 0)
+
+        # roda do mouse em cima do icone da bandeja: volume geral
+        roda = app.roda
+        a._pixels_reais()  # o retangulo do icone vem em pixels reais: o cursor do teste tambem
+        antes_pos = wintypes.POINT(); u.GetCursorPos(ctypes.byref(antes_pos))
+        ret = roda._retangulo() if roda else None
+        altura = u.GetSystemMetrics(1)
+        if ret is not None and ret.top >= altura - 4:  # barra que se esconde sozinha: um movimento ate a borda a mostra
+            u.SetCursorPos((ret.left + ret.right) // 2, altura - 40)
+            for _ in range(10):
+                u.mouse_event(0x0001, 0, 8, 0, 0); time.sleep(0.03)
+            time.sleep(1.2)
+            roda._ret = (0.0, None)
+            ret = roda._retangulo()
+        if ret is None or ret.right - ret.left < 4 or ret.bottom > altura + 2:
+            u.SetCursorPos(antes_pos.x, antes_pos.y)
+            check("(icone da bandeja escondido: teste da roda pulado)", True)
+        else:
+            vol0 = n.mestre.volume()
+            u.SetCursorPos((ret.left + ret.right) // 2, (ret.top + ret.bottom) // 2)
+            esperar(lambda: roda._tid not in (None, -1), 2)  # o vigia liga o gancho sozinho
+            time.sleep(0.2)
+            sobe = 120 if vol0 < 0.9 else -120
+            u.mouse_event(0x0800, 0, 0, sobe, 0)  # MOUSEEVENTF_WHEEL
+            mudou = esperar(lambda: abs(n.mestre.volume() - (vol0 + 0.02 * sobe / 120)) < 0.006, 3)
+            u.mouse_event(0x0800, 0, 0, -sobe, 0)
+            voltou = esperar(lambda: abs(n.mestre.volume() - vol0) < 0.006, 3)
+            u.SetCursorPos(antes_pos.x, antes_pos.y)
+            check("roda do mouse no icone muda o volume geral (2% por clique)", mudou and voltou, f"{vol0:.2f} -> {n.mestre.volume():.2f}")
         itens = list(app._menu())
         check("menu da bandeja monta sem erro", len(itens) >= 8, len(itens))
         for it in itens:
@@ -350,7 +447,7 @@ def roteiro():
                 break
 
         # ===== JANELA: fechar para a bandeja e reabrir pela segunda copia =====
-        hw = c_void_p(u.FindWindowW(None, a.TITULO))
+        hw = c_void_p(a.App._hwnd_janela(a.TITULO))  # a janela de verdade (nao a auxiliar de mesmo titulo)
         app._ao_fechar()
         check("X esconde na bandeja (nao fecha)", esperar(lambda: not u.IsWindowVisible(hw) and n.oculto))
         p = subprocess.Popen([sys.executable, os.path.join(PROJ, "amplificador.py")])

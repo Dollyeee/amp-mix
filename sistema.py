@@ -151,6 +151,31 @@ def definir_saida_padrao(id_dispositivo):
 definir_padrao = definir_saida_padrao
 
 
+def _pasta_conhecida(guid, reserva):
+    """Pasta do Windows (Area de Trabalho, Documentos), mesmo se a pessoa mudou de lugar ou usa OneDrive."""
+    try:
+        ponteiro = c_void_p()
+        sh = ctypes.windll.shell32
+        sh.SHGetKnownFolderPath.argtypes = [POINTER(GUID), ctypes.c_uint, c_void_p, POINTER(c_void_p)]
+        if sh.SHGetKnownFolderPath(ctypes.byref(GUID(guid)), 0, None, ctypes.byref(ponteiro)) == 0:
+            try:
+                return ctypes.wstring_at(ponteiro)
+            finally:
+                ctypes.windll.ole32.CoTaskMemFree(ponteiro)
+    except Exception:
+        pass
+    import os
+    return os.path.join(os.path.expanduser("~"), reserva)
+
+
+def pasta_area_de_trabalho():
+    return _pasta_conhecida("{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}", "Desktop")
+
+
+def pasta_documentos():
+    return _pasta_conhecida("{FDD39AD0-238F-46AF-ADB4-6C85480369C7}", "Documents")
+
+
 def padroes():
     """Todos os padroes do Windows: {(fluxo, papel): id}. Para guardar e restaurar depois."""
     return {(f, p): _padrao(f, p) for f in (0, 1) for p in (0, 1, 2)}

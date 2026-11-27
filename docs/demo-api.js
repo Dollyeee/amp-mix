@@ -14,7 +14,7 @@
   if (rolagem) addEventListener("load", () => setTimeout(() => {
     const el = document.querySelector("#aba-" + aba); if (el) el.scrollTop = +rolagem;
   }, 900));
-  const ATALHOS = { mudo: "Ctrl+Alt+M", proxima_saida: "Ctrl+Alt+S", ganho_mais: "Ctrl+Alt+Up", ganho_menos: "Ctrl+Alt+Down", transmitir: "", parar_sons: "" };
+  const ATALHOS = { mudo: "Ctrl+Alt+M", proxima_saida: "Ctrl+Alt+S", ganho_mais: "Ctrl+Alt+Up", ganho_menos: "Ctrl+Alt+Down", transmitir: "", parar_sons: "", salvar_clipe: "Ctrl+Alt+C", falar: "Mouse4" };
   const SAIDAS = [
     { id: "fone", nome: "Fone de ouvido (Headset)" },
     { id: "tv", nome: "TV da sala (HDMI)" },
@@ -22,13 +22,14 @@
     { id: "monitor", nome: "Monitor (DisplayPort)" },
   ];
   const S = {
-    rev: 1, versao: "3.1", msg: 'transmitindo: use "CABLE Output" como microfone nos apps', erro: false,
+    rev: 1, versao: "3.2", msg: 'transmitindo: use "CABLE Output" como microfone nos apps', erro: false,
     tema: { fundo: "#0c0a15", painel: "#151324", campo: "#1f1733", borda: "#3e2466", neon: "#9d4dff", sec: "#00f0ff", texto: "#e8eefa", fraco: "#7675a5" },
     aba: ["mic", "mixer", "sons", "ajustes"].includes(aba) ? aba : "mic",
     so_ativos: false, ver_ocultos: false, voicemeeter: false,
     mic: {
       rodando: true, quer: true, mudo: false, limitador: true, ganho: 12, ganho_max: 40,
       ia: true, ia_ok: true, gate: false, gate_db: -45, comp: true, corte: true, eq: [0, 2, 3], retorno: false,
+      chiado: false, efeito: "", efeitos: [["", "Nenhum"], ["grave", "Voz grave"], ["fina", "Voz fina"], ["robo", "Robô"], ["eco", "Eco"]], ptt: false, tecla_falar: "Mouse4",
       entradas: ["Microfone (USB Microphone)", "Microfone do Headset", "CABLE Output (VB-Audio Virtual Cable)"],
       saidas: ["CABLE Input (VB-Audio Virtual Cable)", "Fone de ouvido (Headset)", "TV da sala (HDMI)"],
       entrada: "Microfone (USB Microphone)", saida: "CABLE Input (VB-Audio Virtual Cable)", cabo: true, padrao: false,
@@ -39,7 +40,10 @@
       atual: "fone", mestre: { vol: 0.72, mudo: false },
     },
     nivelador: { ligado: true, limite_db: -12 },
-    perfis: ["Jogo", "Filme", "Call"],
+    abaixar: { ligado: true, fonte: "discord.exe", db: -12, fonte_nome: "Discord" },
+    perfis: [{ nome: "Jogo", auto: "jogo.exe", auto_nome: "Jogo", ativo: true }, { nome: "Filme", auto: "", auto_nome: "", ativo: false }, { nome: "Call", auto: "", auto_nome: "", ativo: false }],
+    clipe: { ligado: true, voz: true, segundos: 30, ultimo: "clipe 2026-11-27 21-14-03.wav", erro: "" },
+    novidades: null,
     destinos: SAIDAS.map(s => ({ ...s })).concat([{ id: "cabo", nome: "Microfone virtual (amigos ouvem)" }]),
     duplicar: true,
     faixas: [
@@ -93,16 +97,17 @@
       const env = m.rodando && !m.mudo ? voz(t) : 0;
       const ganho = Math.pow(10, m.ganho / 20);
       const saida = Math.min(0.89, env * ganho / 4);
-      const q = { rev: S.rev, oculto: false, rodando: m.rodando, limitando: saida > 0.85, sons };
+      const q = { rev: S.rev, oculto: false, rodando: m.rodando, limitando: saida > 0.85, sons, falando: env > 0.1, eco: 0 };
       if (abaAtual === "mixer" || abaAtual === "mini"){
         const musica = 0.32 + 0.12 * Math.abs(Math.sin(t * 2 * Math.PI * 2)) + 0.05 * Math.sin(t * 13);
         q.picos = { "discord.exe": voz(t + 2.1) * 0.8, "spotify.exe": musica, "jogo.exe": 0.25 + 0.25 * Math.pow(Math.abs(Math.sin(t * 1.7)), 6) + 0.05 * Math.sin(t * 31), "~mestre": Math.max(musica, 0.4) };
-        if (S.nivelador.ligado && q.picos["jogo.exe"] > 0.4) q.red = { "jogo.exe": 4 };
+        q.abaixando = S.abaixar.ligado && q.picos["discord.exe"] > 0.1;
+        if (q.abaixando) q.red = { "jogo.exe": 12, "spotify.exe": 12 }; else if (S.nivelador.ligado && q.picos["jogo.exe"] > 0.4) q.red = { "jogo.exe": 4 };
         return Promise.resolve(q);
       }
       if (abaAtual !== "mic") return Promise.resolve(q);
       q.pe = env / 4; q.ps = saida; q.gr = saida > 0.85 ? 1.5 : 0;
-      q.gate = env > 0.05; q.comp = m.comp ? 3 + 4 * env : 0; q.voz = m.ia ? (env > 0.1 ? 0.95 : 0.08) : null;
+      q.gate = env > 0.05; q.comp = m.comp ? 3 + 4 * env : 0; q.voz = m.ia ? (env > 0.1 ? 0.95 : 0.08) : null; q.chiado = m.chiado ? 12 : null;
       if (teste){
         const e = t - teste;
         q.teste = e < 5 ? ["gravando", e / 5] : e < 10 ? ["ouvindo", (e - 5) / 5] : ["", 0];
@@ -121,7 +126,8 @@
         case "alternar_mudo": m.mudo = !m.mudo; mudou(); return ok();
         case "alternar_limitador": m.limitador = !m.limitador; mudou(); return ok();
         case "voz":
-          if (["ia", "gate", "comp", "corte"].includes(a)) m[a] = !!b;
+          if (["ia", "gate", "comp", "corte", "chiado"].includes(a)) m[a] = !!b;
+          else if (a === "efeito") m.efeito = b || "";
           else if (a === "gate_db") m.gate_db = b;
           else if (/^eq\d$/.test(a)) m.eq[+a[2]] = b;
           else if (a === "eq_zerar") m.eq = [0, 0, 0];
@@ -146,9 +152,17 @@
         case "faixa_duplicar": { const f = faixa(a); if (f){ f.copia = b || ""; f.copiando = !!b; } mudou(); return ok(b ? `${f.nome} também sai em: ${nomeSaida(b)}` : "cópia para a segunda saída desligada"); }
         case "nivelador": if (a === "ligado") S.nivelador.ligado = !!b; else S.nivelador.limite_db = b; mudou(); return ok(a === "ligado" ? (b ? "teto de volume ligado: quem passar do limite é abaixado na hora" : "teto de volume desligado") : "");
         case "perfil":
-          if (a === "salvar"){ const nome = String(b || "").trim(); if (nome && !S.perfis.includes(nome)) S.perfis.push(nome); mudou(); return ok(`perfil "${nome}" salvo`); }
-          if (a === "apagar"){ const nome = S.perfis[b]; S.perfis.splice(b, 1); mudou(); return ok(`perfil "${nome}" apagado`); }
-          return ok(`perfil "${S.perfis[b]}" aplicado`);
+          if (a === "salvar"){ const nome = String(b || "").trim(); if (nome && !S.perfis.some(p => p.nome === nome)) S.perfis.push({ nome, auto: "", auto_nome: "", ativo: false }); mudou(); return ok(`perfil "${nome}" salvo`); }
+          if (a === "apagar"){ const nome = S.perfis[b].nome; S.perfis.splice(b, 1); mudou(); return ok(`perfil "${nome}" apagado`); }
+          if (a === "auto"){ const [k, prog] = b, p = S.perfis[k], f = faixa(prog); p.auto = prog || ""; p.auto_nome = f ? f.nome : ""; mudou(); return ok(prog ? `perfil "${p.nome}" entra sozinho quando ${p.auto_nome} abrir, e sai quando fechar` : `perfil "${p.nome}": automático desligado`); }
+          return ok(`perfil "${S.perfis[b].nome}" aplicado`);
+        case "ptt": m.ptt = !!a; mudou(); return ok(a ? `aperte para falar: o microfone só abre segurando ${m.tecla_falar}` : "aperte para falar desligado: o microfone fica sempre aberto");
+        case "abaixar": if (a === "ligado") S.abaixar.ligado = !!b; else if (a === "db") S.abaixar.db = b; else { const f = faixa(b); S.abaixar.fonte = b; S.abaixar.fonte_nome = f ? f.nome : b; } mudou(); return ok(a === "ligado" ? (b ? "quando alguém falar no Discord, os outros programas abaixam" : "abaixar ao falarem: desligado") : "");
+        case "clipe": S.clipe[a] = !!b; mudou(); return ok();
+        case "som_ultimo_clipe": return ok("na demonstração os clipes não são salvos");
+        case "abrir_clipes": return ok("na demonstração não há pasta de clipes");
+        case "salvar_clipe": return ok("na demonstração os clipes não são salvos");
+        case "diagnostico": return ok("no app, o diagnóstico vai para a Área de Trabalho");
         case "som_tocar": sons = 1; setTimeout(() => { sons = 0; }, 1200); return ok(m.rodando ? "" : "inicie a transmissão para tocar efeitos no microfone");
         case "som_parar": sons = 0; return ok();
         case "som_editar": {
@@ -164,7 +178,7 @@
       }
     },
     escolher_sons: () => Promise.resolve({ ok: false, msg: "na demonstração não dá para escolher arquivos de áudio" }),
-    procurar_atualizacao: () => { S.atualizacao.status = "você já está na versão mais recente (3.1)"; mudou(); return ok(S.atualizacao.status); },
+    procurar_atualizacao: () => { S.atualizacao.status = "você já está na versão mais recente (3.2)"; mudou(); return ok(S.atualizacao.status); },
     reiniciar_para_atualizar: () => ok(),
     mini_fechar: () => ok(),
     abrir_principal: () => ok(),

@@ -22,6 +22,7 @@ PROJ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJ))
 STEAM = "Steam Streaming Speakers"  # saida que ninguem ouve: o som dos testes vai para ela
 EXE_TOM = "tom_teste.exe"
+EXE_FALA = "fala_teste.exe"  # segundo "programa" de teste (quem fala, no teste de abaixar)
 
 RES = []
 
@@ -64,7 +65,7 @@ def indice_steam():
                  if d["hostapi"] == wasapi and d["max_output_channels"] > 0 and STEAM in d["name"]), None)
 
 
-def tom_isolado(segundos=300, amplitude=0.5):
+def tom_isolado(segundos=300, amplitude=0.5, nome=EXE_TOM, freq=440):
     """Abre o tom e devolve o psutil.Process dele (ou None se nao houver o Steam Streaming Speakers)."""
     import psutil
     steam = indice_steam()
@@ -73,14 +74,15 @@ def tom_isolado(segundos=300, amplitude=0.5):
     base = Path(sys.base_prefix)
     pasta = Path(tempfile.gettempdir()) / "ampmix_tom"
     pasta.mkdir(exist_ok=True)
-    exe = pasta / EXE_TOM
+    exe = pasta / nome
     if not exe.exists():
         shutil.copy2(base / "python.exe", exe)
-        for dll in base.glob("*.dll"):  # python3xx.dll, vcruntime...
+    for dll in base.glob("*.dll"):  # python3xx.dll, vcruntime...
+        if not (pasta / dll.name).exists():
             shutil.copy2(dll, pasta / dll.name)
-    marca = f"#tom-ampmix-{os.getpid()}"
+    marca = f"#tom-ampmix-{os.getpid()}-{nome}"
     codigo = ("import numpy as np, sounddevice as sd; "
-              f"t=np.arange(48000*{int(segundos)})/48000; x=({amplitude}*np.sin(2*np.pi*440*t)).astype('float32'); "
+              f"t=np.arange(48000*{int(segundos)})/48000; x=({amplitude}*np.sin(2*np.pi*{freq}*t)).astype('float32'); "
               f"sd.play(np.column_stack([x,x]), 48000, device={steam}, extra_settings=sd.WasapiSettings(auto_convert=True)); sd.wait() {marca}")
     env = dict(os.environ, PYTHONHOME=str(base))
     # "start": o tom fica fora da arvore de processos do teste (o mixer ignora os filhos do proprio app)
@@ -88,7 +90,7 @@ def tom_isolado(segundos=300, amplitude=0.5):
     for _ in range(100):
         for p in psutil.process_iter(["name", "cmdline"]):
             try:
-                if (p.info["name"] or "").lower() == EXE_TOM and any(marca in c for c in (p.info["cmdline"] or [])):
+                if (p.info["name"] or "").lower() == nome and any(marca in c for c in (p.info["cmdline"] or [])):
                     return p
             except Exception:
                 pass
@@ -96,10 +98,23 @@ def tom_isolado(segundos=300, amplitude=0.5):
     return None
 
 
+def isolar_nivelador(n):
+    """O teto e o "abaixar quando falam" valem para todos os programas do PC. Nos testes, so os
+    tons de teste entram: o seu jogo, navegador ou Discord nunca abaixam (nem o volume geral)."""
+    nv = n.nivelador
+    original = nv.definir_fontes
+
+    def so_testes(faixas, mestre):
+        original([f for f in faixas if f.chave in (EXE_TOM, EXE_FALA)], None)
+
+    nv.definir_fontes = so_testes
+    so_testes(n.faixas, None)
+
+
 def parar_tons():
     import psutil
     for p in psutil.process_iter(["name"]):
-        if (p.info["name"] or "").lower() == EXE_TOM:
+        if (p.info["name"] or "").lower() in (EXE_TOM, EXE_FALA):
             try:
                 p.kill()
             except Exception:

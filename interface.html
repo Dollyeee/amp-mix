@@ -116,7 +116,12 @@ body:not(.no-ar) .selo svg{stroke:var(--fraco);filter:none}
 #conflito{--cor:var(--alerta)}
 #novidade{--cor:var(--sec)}
 #novidade>.in{padding-left:14px}
-body.conflito #conflito,body.novidade #novidade{display:block;animation:entra .5s var(--suave) both}
+body.conflito #conflito,body.novidade #novidade,body.notas #notas{display:block;animation:entra .5s var(--suave) both}
+#notas{--cor:var(--neon)}
+#notas>.in{padding-left:14px;align-items:flex-start}
+#notas-txt{white-space:pre-line;max-height:118px;overflow:auto}
+/* janela coberta por um jogo ou minimizada: nada anima (nao gasta processador a toa) */
+body.pausado *,body.pausado *::before,body.pausado *::after{animation-play-state:paused!important}
 body.conflito #alerta-bt{display:block}
 #conflito.chama{animation:chama .7s ease 2}
 @keyframes chama{50%{filter:brightness(1.7)}}
@@ -305,6 +310,13 @@ body.editando #saidas{display:none}
 .perfil button+button{padding:4px 8px 4px 4px;color:var(--fraco)}
 .perfil button+button:hover{color:var(--ruim)}
 .perfil button:first-child:hover{color:var(--sec)}
+.sel.on{border-color:var(--sec);box-shadow:0 0 12px color-mix(in srgb,var(--sec) 30%,transparent)}
+.perfil button.auto{padding:4px 5px;color:var(--fraco);display:inline-flex}
+.perfil button.auto .ic{width:13px;height:13px}
+.perfil button.auto.on{color:var(--alerta)}
+.perfil button.auto:hover{color:var(--sec)}
+.perfil button small{font:600 8.5px var(--mono);letter-spacing:.6px;color:var(--alerta);margin-left:5px}
+.perfil.ativo{border-color:var(--alerta);box-shadow:0 0 10px color-mix(in srgb,var(--alerta) 35%,transparent)}
 
 /* ---------- mixer: programas ---------- */
 .card.cresce{flex:1 0 auto;min-height:260px;display:flex}
@@ -412,6 +424,10 @@ footer{position:relative;z-index:2;display:flex;align-items:center;gap:10px;padd
   <div class="cheio"><b id="nov-tit">ATUALIZAÇÃO PRONTA</b><span id="nov-txt"></span></div>
   <button class="acao cy" id="nov-bt">REINICIAR AGORA</button>
 </div></div>
+<div class="faixa-aviso" id="notas"><div class="in">
+  <div class="cheio"><b id="notas-tit"></b><span id="notas-txt"></span></div>
+  <button class="icone-bt" id="notas-x" title="Fechar"></button>
+</div></div>
 
 <main>
   <!-- ================= MICROFONE ================= -->
@@ -444,6 +460,7 @@ footer{position:relative;z-index:2;display:flex;align-items:center;gap:10px;padd
         <div class="chaves" style="margin-top:10px">
           <button class="chave" id="ch-lim" title="Segura os picos para a voz não distorcer"><span>LIMITADOR</span><em></em></button>
           <button class="chave perigo" id="ch-mudo"><span>MUDO</span><em></em></button>
+          <button class="chave" id="ch-ptt" title="O microfone só abre enquanto você segura a tecla escolhida em Ajustes > Atalhos (vale para qualquer app que use o microfone virtual)"><span>APERTE PARA FALAR</span><small id="st-ptt"></small><em></em></button>
         </div>
       </div></div>
     </div>
@@ -453,6 +470,7 @@ footer{position:relative;z-index:2;display:flex;align-items:center;gap:10px;padd
       <div class="meio">
         <div class="chaves">
           <button class="chave" id="ch-ia" title="Rede neural (RNNoise) que separa voz de ruído o tempo todo: tira ventilador, chiado e teclado inclusive enquanto você fala"><span>REDUTOR DE RUÍDO COM IA</span><small id="st-ia"></small><em></em></button>
+          <button class="chave" id="ch-chiado" title="Aprende o som de fundo constante do seu microfone (o chiado) nos silêncios e tira só ele, mesmo enquanto você fala. Mais leve que a IA"><span>TIRAR CHIADO DE FUNDO</span><small id="st-chiado"></small><em></em></button>
           <button class="chave" id="ch-gate" title="Fecha o microfone quando você não está falando. Ajuste o limiar logo acima do ruído"><span>PORTÃO · SILENCIA NAS PAUSAS</span><small id="st-gate"></small><em></em></button>
           <button class="chave" id="ch-comp" title="Nivela a voz: sobe quando você fala baixo, segura quando fala alto"><span>GANHO AUTOMÁTICO</span><small id="st-comp"></small><em></em></button>
           <button class="chave" id="ch-corte" title="Tira o ronco grave: vento, batidas na mesa, zumbido"><span>CORTE DE GRAVES</span><em></em></button>
@@ -468,6 +486,8 @@ footer{position:relative;z-index:2;display:flex;align-items:center;gap:10px;padd
             <label>MÉDIOS</label><div id="b-eq1"></div><output id="eq1-v"></output>
             <label>AGUDOS</label><div id="b-eq2"></div><output id="eq2-v"></output>
           </div>
+          <div class="rot" style="margin-top:9px">EFEITO DE VOZ · PARA ZOAR NA CALL</div>
+          <button class="sel" id="sel-efeito" title="Muda a sua voz para todo mundo da chamada"></button>
         </div>
       </div>
     </div></div>
@@ -508,7 +528,22 @@ footer{position:relative;z-index:2;display:flex;align-items:center;gap:10px;padd
       </div></div>
     </div>
 
-    <div class="card cresce" style="--i:3"><div class="in">
+    <div class="card" style="--i:3"><div class="in">
+      <div class="tit">ABAIXAR QUANDO ALGUÉM FALA</div>
+      <div class="meio">
+        <div class="chaves">
+          <button class="chave" id="ch-abaixar" title="Enquanto alguém fala no programa escolhido (o Discord), o jogo e os outros programas abaixam; voltam devagar quando a pessoa para"><span>ABAIXAR OS OUTROS</span><small id="st-abaixar"></small><em></em></button>
+          <div><div class="rot">QUEM FALA</div><button class="sel" id="sel-fonte"></button></div>
+        </div>
+        <div>
+          <div class="rot">QUANTO ABAIXAR<b id="abaixar-v"></b></div>
+          <div class="linha-barra"><div id="b-abaixar"></div></div>
+          <p class="nota" style="margin-top:8px">Ouve os amigos sem precisar abaixar o jogo na mão.</p>
+        </div>
+      </div>
+    </div></div>
+
+    <div class="card cresce" style="--i:4"><div class="in">
       <div class="tit">PROGRAMAS<span class="dir"><span id="conta"></span><button class="pilula" id="filtro">SÓ TOCANDO</button><button class="pilula" id="ver-ocultos"></button></span></div>
       <div id="faixas"></div>
     </div></div>
@@ -526,6 +561,10 @@ footer{position:relative;z-index:2;display:flex;align-items:center;gap:10px;padd
       </div>
     </div></div>
     <div class="card" style="--i:1"><div class="in">
+      <div class="tit">CLIPES<span class="dir"><button class="pilula" id="clipe-pasta"><span>ABRIR PASTA</span></button><button class="pilula on" id="clipe-add"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>ÚLTIMO CLIPE</span></button></span></div>
+      <p class="nota" id="clipe-txt"></p>
+    </div></div>
+    <div class="card" style="--i:2"><div class="in">
       <div class="tit">COMO FUNCIONA</div>
       <p class="nota">Os efeitos tocam <b>dentro do microfone virtual</b>, misturados com a sua voz: quem está na chamada ouve, e você também ouve no fone. A transmissão precisa estar ligada. Aceita WAV, MP3, OGG e FLAC de até 60 segundos; clique no efeito para tocar e na engrenagem para ajustar nome, volume e atalho de teclado.</p>
     </div></div>
@@ -539,19 +578,26 @@ footer{position:relative;z-index:2;display:flex;align-items:center;gap:10px;padd
         <button class="chave" id="ch-inicio"><span>INICIAR COM O WINDOWS (NA BANDEJA)</span><em></em></button>
         <button class="chave" id="ch-auto"><span>ATUALIZAR AUTOMATICAMENTE</span><em></em></button>
         <button class="chave" id="ch-icone" title="Mostra o ícone ao lado do relógio, fora da setinha ^ da barra de tarefas"><span>ÍCONE SEMPRE VISÍVEL NA BARRA DE TAREFAS</span><em></em></button>
+        <button class="chave" id="ch-clipe" title="Guarda sempre os últimos 30 segundos do que tocou no PC. O atalho de clipe salva esse trecho num arquivo"><span>GUARDAR OS ÚLTIMOS 30 s DO SOM DO PC (CLIPES)</span><small id="st-clipe"></small><em></em></button>
+        <button class="chave" id="ch-clipe-voz" title="Mistura a sua voz (do jeito que os amigos ouvem) no clipe"><span>INCLUIR MINHA VOZ NOS CLIPES</span><em></em></button>
       </div>
+      <p class="nota" style="margin-top:8px">Dica: a roda do mouse em cima do ícone ao lado do relógio muda o volume geral.</p>
       <p class="nota" id="nota-icone" style="margin-top:8px;display:none">Neste Windows o app não consegue mudar isso sozinho: clique na setinha ^ da barra de tarefas e arraste o ícone do AMP//MIX para perto do relógio.</p>
     </div></div>
     <div class="card" style="--i:1"><div class="in">
       <div class="tit">ATALHOS DE TECLADO · FUNCIONAM COM O APP FECHADO NA BANDEJA</div>
       <div id="atalhos"></div>
-      <p class="nota" style="margin-top:8px">Clique no campo e aperte a combinação (use Ctrl, Alt ou Shift junto). <b>Esc</b> cancela, <b>Backspace</b> apaga.</p>
+      <p class="nota" style="margin-top:8px">Clique no campo e aperte a combinação (use Ctrl, Alt ou Shift junto; o <b>aperte para falar</b> aceita uma tecla sozinha ou o botão lateral do mouse). <b>Esc</b> cancela, <b>Backspace</b> apaga.</p>
     </div></div>
     <div class="card" style="--i:2"><div class="in">
       <div class="tit">ATUALIZAÇÕES</div>
       <div class="campo"><p class="nota" id="atu-txt" style="flex:1"></p><button class="acao" id="atu-bt">PROCURAR AGORA</button></div>
     </div></div>
     <div class="card" style="--i:3"><div class="in">
+      <div class="tit">AJUDA</div>
+      <div class="campo"><p class="nota" style="flex:1">Algo deu errado? Gere o diagnóstico: um arquivo de texto na Área de Trabalho com a versão, os dispositivos, as falhas de áudio e os últimos erros. Mande para quem cuida do app.</p><button class="acao" id="diag-bt">GERAR DIAGNÓSTICO</button></div>
+    </div></div>
+    <div class="card" style="--i:4"><div class="in">
       <div class="tit">SOBRE</div>
       <p class="nota">O microfone amplificado sai pelo cabo virtual <b>VB-CABLE</b> (vb-audio.com/Cable): nos outros programas, escolha <b>CABLE Output</b> como microfone. O mixer usa o próprio mixer do Windows, sem drivers e sem atraso. O botão <b>X</b> da janela só esconde o app na bandeja; para encerrar, use <b>Sair</b> no menu do ícone ao lado do relógio.</p>
     </div></div>
@@ -579,6 +625,7 @@ const ICONES = {
   copia: I('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>'),
   eng: I('<circle cx="12" cy="12" r="3"/><path d="M12 2.500v3M12 18.500v3M2.500 12h3M18.500 12h3M5.300 5.300l2.100 2.100M16.600 16.600l2.100 2.100M5.300 18.700l2.100-2.100M16.600 7.400l2.100-2.100"/>'),
   x: I('<path d="M6 6l12 12M18 6L6 18"/>'),
+  raio: I('<path d="M13 2.5L5 13.5h6l-1 8 8-11h-6z"/>'),
   mic: I('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/>'),
   mesa: I('<path d="M5 4v16M12 4v16M19 4v16"/><rect x="3" y="13" width="4" height="3" rx="1"/><rect x="10" y="7" width="4" height="3" rx="1"/><rect x="17" y="15" width="4" height="3" rx="1"/>'),
   nota: I('<path d="M9 18V5l11-2v13"/><circle cx="6.500" cy="18" r="2.500"/><circle cx="17.500" cy="16" r="2.500"/>'),
@@ -588,6 +635,7 @@ const NOMES_ATALHOS = {
   mudo: "Mutar / desmutar o microfone", proxima_saida: "Trocar a saída de som (fone → TV → …)",
   ganho_mais: "Aumentar o ganho (+2 dB)", ganho_menos: "Diminuir o ganho (−2 dB)",
   transmitir: "Ligar / desligar a transmissão", parar_sons: "Parar todos os efeitos sonoros",
+  salvar_clipe: "Salvar clipe (últimos 30 s do PC)", falar: "Aperte para falar · segure (tecla ou botão do mouse)",
 };
 let api = null, S = null, Q = {}, aba = "mic", soAtivos = false, verOcultos = false;
 // cada chamada ao Python roda numa thread propria: em fila, os cliques chegam na ordem em que aconteceram
@@ -757,14 +805,21 @@ function nomeTecla(e){
   if (/^Numpad\d$/.test(k)) return "Num" + k.slice(6);
   if (/^F\d{1,2}$/.test(k)) return k;
   return { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", Space: "Space", Home: "Home", End: "End",
-           PageUp: "PageUp", PageDown: "PageDown", Insert: "Insert", Pause: "Pause" }[k] || null;
+           PageUp: "PageUp", PageDown: "PageDown", Insert: "Insert", Pause: "Pause", CapsLock: "CapsLock" }[k] || null;
 }
-function captarTecla(botao, salvar){
+// livre: aperte para falar aceita tecla sozinha (V, CapsLock, F13...) e os botoes do meio/laterais do mouse
+function captarTecla(botao, salvar, livre){
   if (captando) captando.cancelar();
   const antes = botao.textContent;
-  botao.classList.add("captando"); botao.textContent = "aperte as teclas…";
-  captando = { cancelar(){ botao.classList.remove("captando"); botao.textContent = antes; captando = null; if (S) aplicarAjustes(); }, salvar };
+  botao.classList.add("captando"); botao.textContent = livre ? "aperte a tecla ou o botão do mouse…" : "aperte as teclas…";
+  captando = { livre: !!livre, cancelar(){ botao.classList.remove("captando"); botao.textContent = antes; captando = null; if (S) aplicarAjustes(); }, salvar };
 }
+document.addEventListener("mousedown", e => {
+  if (!captando || !captando.livre || ![1, 3, 4].includes(e.button)) return;
+  e.preventDefault(); e.stopPropagation();
+  const s = captando.salvar; captando.cancelar(); s({ 1: "Mouse3", 3: "Mouse4", 4: "Mouse5" }[e.button]);
+}, true);
+document.addEventListener("auxclick", e => { if (captando && captando.livre) e.preventDefault(); }, true);
 document.addEventListener("keydown", e => {
   if (captando){
     e.preventDefault(); e.stopPropagation();
@@ -774,7 +829,7 @@ document.addEventListener("keydown", e => {
     const tecla = nomeTecla(e);
     if (!tecla) return avisar("essa tecla não pode ser usada em atalho", true);
     const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Win"].filter(Boolean);
-    if (!mods.length && !/^F\d+$/.test(tecla)) return avisar("use Ctrl, Alt ou Shift junto com a tecla", true);
+    if (!mods.length && !/^F\d+$/.test(tecla) && !captando.livre) return avisar("use Ctrl, Alt ou Shift junto com a tecla", true);
     const s = captando.salvar; captando.cancelar(); return s(mods.concat(tecla).join("+"));
   }
   if (e.key === "Escape") return fecharPop();
@@ -884,18 +939,29 @@ function aplicarSaidas(){
   const pf = $("#perfis"), assinP = JSON.stringify(S.perfis);
   if (assinP !== assinPerfis){
     assinPerfis = assinP; pf.innerHTML = "";
-    S.perfis.forEach((nome, k) => {
-      const p = document.createElement("span"); p.className = "perfil";
-      p.innerHTML = `<button title="Aplicar este perfil"></button><button title="Apagar">✕</button>`;
-      p.firstChild.textContent = nome;
-      p.firstChild.onclick = () => agir(c("perfil", "aplicar", k));
+    S.perfis.forEach((pr, k) => {
+      const p = document.createElement("span"); p.className = "perfil" + (pr.ativo ? " ativo" : "");
+      p.innerHTML = `<button title="Aplicar este perfil"></button><button class="auto${pr.auto ? " on" : ""}" title="Automático: este perfil entra sozinho quando um programa abrir">${ICONES.raio}</button><button title="Apagar">✕</button>`;
+      const nomeBt = p.firstChild; nomeBt.textContent = pr.nome;
+      if (pr.auto){ const sm = document.createElement("small"); sm.textContent = pr.auto_nome; nomeBt.appendChild(sm); }
+      nomeBt.onclick = () => agir(c("perfil", "aplicar", k));
+      const bt = p.children[1];
+      bt.onclick = () => {
+        const progs = S.faixas.filter(f => !f.sistema).map(f => ({ v: f.chave, t: "Quando abrir: " + f.nome }));
+        if (pr.auto && !progs.some(x => x.v === pr.auto)) progs.unshift({ v: pr.auto, t: "Quando abrir: " + pr.auto_nome });
+        abrirPop(bt, [{ v: "", t: "Sem automático" }].concat(progs), pr.auto, v => agir(c("perfil", "auto", [k, v])));
+      };
       p.lastChild.onclick = () => agir(c("perfil", "apagar", k));
       pf.appendChild(p);
     });
-    if (!S.perfis.length) pf.innerHTML = '<span class="nota">Ajuste a saída e os volumes como quiser e salve com um nome. Um clique traz tudo de volta.</span>';
+    if (!S.perfis.length) pf.innerHTML = '<span class="nota">Ajuste a saída e os volumes como quiser e salve com um nome. Um clique traz tudo de volta; no ⚡ o perfil entra sozinho quando um jogo abrir.</span>';
   }
   chave("#ch-teto", S.nivelador.ligado);
   B.teto.definir(S.nivelador.limite_db);
+  const ab = S.abaixar;
+  chave("#ch-abaixar", ab.ligado);
+  textoSel($("#sel-fonte"), ab.fonte_nome);
+  B.abaixar.definir(ab.db); B.abaixar.host.classList.toggle("cinza", !ab.ligado);
 }
 
 /* ---------- sons ---------- */
@@ -915,6 +981,11 @@ function aplicarSons(){
     }
     if (!S.sons.length) cont.innerHTML = '<div class="vazio" style="grid-column:1/-1">NENHUM EFEITO AINDA<br>CLIQUE EM “ADICIONAR” E ESCOLHA ARQUIVOS DE ÁUDIO</div>';
   }
+  const cl = S.clipe, combo = (S.atalhos_efetivos || {}).salvar_clipe || S.atalhos.salvar_clipe;
+  const tc = !cl.ligado ? "Ligue “Guardar os últimos 30 s do som do PC” em Ajustes: o app passa a guardar o que tocou, e o atalho salva o trecho num arquivo (Documentos › AMP-MIX Clipes)."
+    : `Guardando os últimos ${cl.segundos} s do PC${cl.voz ? " e da sua voz" : ""}. Aperte ${combo || "o atalho de clipe"} para salvar. ` + (cl.ultimo ? `Último: ${cl.ultimo}. Em “Último clipe”, ele vira um efeito aqui.` : "");
+  if ($("#clipe-txt").textContent !== tc) $("#clipe-txt").textContent = tc;
+  $("#clipe-add").disabled = !cl.ultimo; $("#clipe-add").style.opacity = cl.ultimo ? "" : ".45";
   const s = S.sons.find(x => x.id === somSel);
   cont.querySelectorAll(".pad").forEach(p => p.classList.toggle("sel", p.dataset.id === somSel));
   $("#editor-som").classList.toggle("ver", !!s);
@@ -943,11 +1014,18 @@ function aplicarAjustes(){
       if (S.atalhos_falhos.includes(nome)) aviso = "em uso por outro programa: escolha outra combinação";
       else if (conf && efet && efet !== conf) aviso = `${conf} já é usado por outro programa; valendo ${efet}`;
       if (aviso){ const a = document.createElement("small"); a.textContent = aviso; if (!S.atalhos_falhos.includes(nome)) a.style.color = "var(--alerta)"; l.firstChild.appendChild(a); }
-      const b = l.lastChild; pintarTecla(b, efet || conf);
-      b.onclick = () => captarTecla(b, combo => agir(c("atalho", nome, combo)));
+      const b = l.lastChild; pintarTecla(b, nome === "falar" ? conf : (efet || conf));
+      b.onclick = () => captarTecla(b, combo => agir(c("atalho", nome, combo)), nome === "falar");
       cont.appendChild(l);
     }
   }
+  chave("#ch-clipe", S.clipe.ligado); chave("#ch-clipe-voz", S.clipe.voz);
+  $("#ch-clipe-voz").classList.toggle("travada", !S.clipe.ligado);
+  const tcl = S.clipe.erro ? "ERRO: " + S.clipe.erro : (S.clipe.ligado ? (S.atalhos_efetivos || {}).salvar_clipe || S.atalhos.salvar_clipe || "" : "");
+  if ($("#st-clipe").textContent !== tcl) $("#st-clipe").textContent = tcl;
+  const nt = S.novidades;
+  document.body.classList.toggle("notas", !!nt);
+  if (nt){ $("#notas-tit").textContent = `NOVIDADES DA VERSÃO ${nt.versao}`; $("#notas-txt").textContent = nt.texto; }
   const a = S.atualizacao;
   const atu = $("#atu-txt"), versao = document.createElement("b");
   versao.textContent = S.versao;
@@ -968,6 +1046,9 @@ function aplicar(){
   chave("#ch-lim", m.limitador); chave("#ch-mudo", m.mudo); chave("#ch-gate", m.gate); chave("#ch-comp", m.comp);
   chave("#ch-ia", m.ia); $("#ch-ia").classList.toggle("travada", !m.ia_ok);
   chave("#ch-corte", m.corte); chave("#ch-ret", m.retorno); chave("#ch-padrao", m.padrao);
+  chave("#ch-chiado", m.chiado); chave("#ch-ptt", m.ptt);
+  textoSel($("#sel-efeito"), (m.efeitos.find(x => x[0] === m.efeito) || ["", "Nenhum"])[1]);
+  $("#sel-efeito").classList.toggle("on", !!m.efeito);
   textoSel($("#sel-ent"), m.entrada || "— escolha —"); textoSel($("#sel-sai"), m.saida || "— escolha —");
   $("#dica").classList.toggle("ver", !m.cabo);
   if (ganhoLocal === null) pintarGanho(m.ganho);
@@ -1075,6 +1156,10 @@ function desenharMedidores(){
   if (sg.textContent !== tg){ sg.textContent = tg; sg.classList.toggle("viva", tg === "ABERTO"); }
   const tc = m.comp && Q.rodando && Q.comp > 0.5 ? "−" + Q.comp.toFixed(0) + " dB" : "";
   if (sc.textContent !== tc) sc.textContent = tc;
+  const sch = $("#st-chiado"), tch = m.chiado && Q.rodando && Q.chiado != null ? (Q.chiado > 0.5 ? "−" + Q.chiado.toFixed(0) + " dB" : "APRENDENDO") : "";
+  if (sch.textContent !== tch) sch.textContent = tch;
+  const sp = $("#st-ptt"), tp = !m.ptt ? "" : !m.tecla_falar ? "ESCOLHA A TECLA EM AJUSTES" : (Q.falando ? "FALANDO" : "SEGURE " + m.tecla_falar.toUpperCase());
+  if (sp.textContent !== tp){ sp.textContent = tp; sp.classList.toggle("viva", tp === "FALANDO"); sp.style.color = m.ptt && !m.tecla_falar ? "var(--alerta)" : ""; }
   const [fase, prog] = Q.teste || ["", 0], bt = $("#teste-voz");
   const tt = fase === "gravando" ? `GRAVANDO… ${Math.max(1, Math.ceil(5 * (1 - prog)))} s` : fase === "ouvindo" ? "TOCANDO NO FONE" : "";
   if ($("#st-teste").textContent !== tt){ $("#st-teste").textContent = tt; bt.classList.toggle("ativo", !!fase); }
@@ -1087,30 +1172,43 @@ function desenharMixer(){
     const alvo = limite((paraDb((picos[d.chave] || 0) * (d.f.mudo ? 0 : d.barra.v)) + 54) / 54, 0, 1);
     d.nivel = Math.max(alvo, d.nivel - .03);
     d.barra.nivel(d.nivel);
-    const r = red[d.chave], txt = r > 0.5 ? `TETO: −${r.toFixed(0)} dB` : (d.copiaTxt || "");
+    const abx = Q.abaixando && S.abaixar.ligado && d.chave !== S.abaixar.fonte;
+    const r = red[d.chave], txt = r > 0.5 ? `${abx ? "ABAIXADO" : "TETO"}: −${r.toFixed(0)} dB` : (d.copiaTxt || "");
     if (d.sub.textContent !== txt){ d.sub.textContent = txt; d.sub.classList.toggle("ver", !!txt); d.sub.classList.toggle("teto", r > 0.5); }
   }
+  const ta = S.abaixar.ligado && Q.abaixando ? "ALGUÉM FALANDO" : "";
+  const sa = $("#st-abaixar"); if (sa.textContent !== ta){ sa.textContent = ta; sa.classList.toggle("viva", !!ta); }
   const pm = picos["~mestre"] || 0;
   viz.mestre = Math.max(pm, viz.mestre * .93);
   B.mestre.nivel((paraDb(viz.mestre) + 54) / 54);
   B.teto.nivel((paraDb(viz.mestre) + 40) / 40);
 }
+// economia: 0 = janela na frente; 1 = aberta sem foco (anima 10x/s); 2 = coberta/minimizada (nao anima)
+let eco = 0, ultimoQuadro = 0;
 function quadroVisual(ms){
-  if (S){
-    const t = ms / 1000;
-    if (aba === "mic"){ desenharTela(t); desenharMedidores(); } else if (aba === "mixer") desenharMixer();
-    const e = $("#estado"), m = S.mic;
-    const [txt, cls] = S.erro && !m.rodando && m.quer ? ["RECONECTANDO", "ruim"] : !m.rodando ? ["MIC OFF", ""] : m.mudo ? ["MIC MUDO", "ruim"] : (Q.limitando ? ["LIMITANDO", "on lim"] : ["MIC NO AR", "on"]);
-    if (e.dataset.t !== txt){ e.dataset.t = txt; e.className = "estado " + cls; e.lastElementChild.textContent = txt; }
-  }
   requestAnimationFrame(quadroVisual);
+  if (!S || eco === 2 || (eco === 1 && ms - ultimoQuadro < 100)) return;
+  ultimoQuadro = ms;
+  const t = ms / 1000;
+  if (aba === "mic"){ desenharTela(t); desenharMedidores(); } else if (aba === "mixer") desenharMixer();
+  const e = $("#estado"), m = S.mic;
+  const [txt, cls] = S.erro && !m.rodando && m.quer ? ["RECONECTANDO", "ruim"] : !m.rodando ? ["MIC OFF", ""] : m.mudo ? ["MIC MUDO", "ruim"]
+    : m.ptt ? (Q.falando ? ["FALANDO", "on"] : ["SEGURE P/ FALAR", ""]) : (Q.limitando ? ["LIMITANDO", "on lim"] : ["MIC NO AR", "on"]);
+  if (e.dataset.t !== txt){ e.dataset.t = txt; e.className = "estado " + cls; e.lastElementChild.textContent = txt; }
 }
 async function laco(){
   let espera = 33;
   try {
     const q = await api.quadro(aba);
     if (q.oculto) espera = 400;
-    else { Q = q; if (!S || q.rev !== S.rev) await sincronizar(); if (aba === "sons" || aba === "ajustes") espera = 150; }
+    else {
+      Q = q; eco = q.eco || 0;
+      document.body.classList.toggle("pausado", eco === 2);
+      if (!S || q.rev !== S.rev) await sincronizar();
+      if (aba === "sons" || aba === "ajustes") espera = 150;
+      if (eco === 1) espera = Math.max(espera, 100);
+      if (eco === 2) espera = 400;
+    }
   } catch (e) { espera = 300; }
   setTimeout(laco, espera);
 }
@@ -1130,6 +1228,7 @@ async function iniciar(){
   B.mestre = criarBarra($("#b-mestre"), { min: 0, max: 1, passo: .01, roda: .02, mudar: v => c("mestre", "vol", v), rotulo: v => { $("#mestre-v").textContent = Math.round(v * 100) + "%"; } });
   B.teto = criarBarra($("#b-teto"), { min: -40, max: 0, passo: 1, mudar: v => c("nivelador", "limite", v), rotulo: v => { $("#teto-v").textContent = v >= 0 ? "sem limite" : v.toFixed(0) + " dB"; } });
   B.teto.host.classList.add("aviso");
+  B.abaixar = criarBarra($("#b-abaixar"), { min: -30, max: -3, passo: 1, mudar: v => c("abaixar", "db", v), rotulo: v => { $("#abaixar-v").textContent = v.toFixed(0) + " dB"; } });
   B.som = criarBarra($("#b-som"), { min: 0, max: 1.5, passo: .05, mudar: v => { if (somSel) c("som_editar", somSel, "vol", v); }, rotulo: v => { $("#som-v").textContent = Math.round(v * 100) + "%"; } });
   iniciarSel($("#sel-ent"), () => S.mic.entradas.map(n => ({ v: n, t: n })), () => S.mic.entrada, v => agir(c("escolher", "entrada", v)));
   iniciarSel($("#sel-sai"), () => S.mic.saidas.map(n => ({ v: n, t: n })), () => S.mic.saida, v => agir(c("escolher", "saida", v)));
@@ -1138,7 +1237,25 @@ async function iniciar(){
   $("#ch-mudo").onclick = () => agir(c("alternar_mudo"));
   // a chave muda na hora no proprio estado da tela: dois cliques rapidos nao mandam o mesmo valor duas vezes
   const alternar = (obj, campo, enviar) => { obj[campo] = !obj[campo]; aplicar(); agir(enviar(obj[campo])); };
-  for (const [id, nome] of [["#ch-ia", "ia"], ["#ch-gate", "gate"], ["#ch-comp", "comp"], ["#ch-corte", "corte"]]) $(id).onclick = () => alternar(S.mic, nome, v => c("voz", nome, v));
+  for (const [id, nome] of [["#ch-ia", "ia"], ["#ch-gate", "gate"], ["#ch-comp", "comp"], ["#ch-corte", "corte"], ["#ch-chiado", "chiado"]]) $(id).onclick = () => alternar(S.mic, nome, v => c("voz", nome, v));
+  $("#ch-ptt").onclick = () => alternar(S.mic, "ptt", v => c("ptt", v));
+  iniciarSel($("#sel-efeito"), () => S.mic.efeitos.map(([v, t]) => ({ v, t })), () => S.mic.efeito, v => agir(c("voz", "efeito", v)));
+  // mixer: abaixar quando alguem fala
+  $("#ch-abaixar").onclick = () => alternar(S.abaixar, "ligado", v => c("abaixar", "ligado", v));
+  iniciarSel($("#sel-fonte"), () => {
+    const itens = S.faixas.filter(f => !f.sistema).map(f => ({ v: f.chave, t: f.nome }));
+    if (!itens.some(x => x.v === S.abaixar.fonte)) itens.unshift({ v: S.abaixar.fonte, t: S.abaixar.fonte_nome + " (fechado agora)" });
+    return itens;
+  }, () => S.abaixar.fonte, v => agir(c("abaixar", "fonte", v)));
+  // sons: clipes
+  $("#clipe-add").onclick = () => agir(c("som_ultimo_clipe"));
+  $("#clipe-pasta").onclick = () => agir(c("abrir_clipes"));
+  // ajustes: clipes, diagnostico, novidades
+  $("#ch-clipe").onclick = () => alternar(S.clipe, "ligado", v => c("clipe", "ligado", v));
+  $("#ch-clipe-voz").onclick = () => { if (S.clipe.ligado) alternar(S.clipe, "voz", v => c("clipe", "voz", v)); };
+  $("#diag-bt").onclick = () => { avisar("gerando o diagnóstico…"); agir(c("diagnostico")); };
+  $("#notas-x").innerHTML = ICONES.x;
+  $("#notas-x").onclick = () => { S.novidades = null; aplicar(); c("opcao", "novidades_lidas", 1); };
   $("#ch-ret").onclick = () => agir(c("retorno"));
   $("#teste-voz").onclick = () => agir(c("teste_voz"));
   $("#ch-icone").onclick = () => { if (S.icone_visivel !== null) alternar(S, "icone_visivel", v => c("icone_visivel", v)); };

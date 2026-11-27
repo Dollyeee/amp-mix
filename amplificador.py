@@ -8,6 +8,7 @@ usando o mixer do proprio Windows. A interface e a pagina interface.html numa
 janela nativa.
 """
 
+import collections
 import colorsys
 import ctypes
 import gc
@@ -15,6 +16,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -34,6 +36,8 @@ import psutil
 import sounddevice as sd
 
 import atualizador
+import clipe
+import efeitos
 import mixer
 import redutor_ia
 import sistema
@@ -43,7 +47,7 @@ try:  # copia o som de um programa para uma segunda saida (opcional)
 except Exception:
     duplicador = None
 
-VERSAO = "3.1.3"
+VERSAO = "3.2"
 TITULO = "AMP//MIX"
 TITULO_MINI = "AMP//MIX mini"
 EVENTO_MOSTRAR = "AmplificadorMic_mostrar_janela"
@@ -74,6 +78,8 @@ ATALHOS_PADRAO = {
     "ganho_menos": "Ctrl+Alt+Down",
     "transmitir": "",
     "parar_sons": "",
+    "salvar_clipe": "Ctrl+Alt+C",
+    "falar": "",  # aperte para falar: tecla segurada (lida direto do teclado/mouse, nao e um atalho registrado)
 }
 # se o atalho padrao ja for de outro programa, tenta estes (so enquanto a pessoa nao escolher um)
 ATALHOS_ALTERNATIVOS = {
@@ -81,7 +87,11 @@ ATALHOS_ALTERNATIVOS = {
     "proxima_saida": ["Ctrl+Alt+Shift+S", "Ctrl+Alt+F11"],
     "ganho_mais": ["Ctrl+Alt+Shift+Up"],
     "ganho_menos": ["Ctrl+Alt+Shift+Down"],
+    "salvar_clipe": ["Ctrl+Alt+Shift+C", "Ctrl+Alt+F9"],
 }
+TECLAS_MOUSE = {"MOUSE3": 0x04, "MOUSE4": 0x05, "MOUSE5": 0x06}  # botao do meio e os laterais
+EFEITOS_VOZ = [(t, efeitos.EfeitoVoz.NOMES[t]) for t in efeitos.EfeitoVoz.TIPOS]
+PASTA_CLIPES_NOME = "AMP-MIX Clipes"
 
 
 def recurso(nome):
@@ -279,6 +289,14 @@ class Motor:
         self.comp = False  # ganho automatico (compressor)
         self.corte = False  # corte de graves (ronco, vento, batidas na mesa)
         self.eq = [0.0, 0.0, 0.0]  # graves, medios, agudos em dB
+        self.chiado = False  # removedor de chiado: tira o fundo constante, inclusive durante a fala
+        self._chiado = efeitos.RedutorChiado()
+        self.efeito = efeitos.EfeitoVoz()  # grave, fina, robo, eco (efeito.tipo)
+        self.ptt = False  # aperte para falar: o microfone so abre com a tecla segurada
+        self.falando = False  # a tecla do aperte para falar esta segurada agora
+        self._g_aberto = 1.0  # 0 = fechado (mudo / aperte para falar), com rampa curta entre os dois
+        self.estouros = 0  # blocos do microfone que o Windows perdeu (diagnostico)
+        self.anel_voz = None  # clipe: ultimos segundos do que saiu no microfone (clipe.Anel)
         self.monitor = False  # retorno: ouvir a propria voz
         self.pico_entrada = 0.0
         self.pico_saida = 0.0
@@ -372,6 +390,9 @@ class Motor:
         if self.ia and redutor is not None:
             x = redutor.processar(x)
             self.prob_voz = redutor.voz
+        chiado = self._chiado
+        if self.chiado:
+            x = chiado.processar(x)
         filtro = self._filtro
         if filtro is not None:
             junto = np.concatenate((filtro[1], x))
@@ -384,6 +405,9 @@ class Motor:
         else:
             self.gate_aberto, self.comp_db = True, 0.0
             y = x * np.float32(ganho)
+        efeito = self.efeito
+        if efeito.tipo and n:
+            y = efeito.processar(y)
         if self.limitador and n:
             pico = float(np.max(np.abs(y)))
             alvo = min(1.0, TETO / pico) if pico > 0 else 1.0
@@ -455,16 +479,36 @@ class Motor:
                 self._vozes_retorno = self._vozes_retorno + [[gravado, 0]]
 
     # --- fluxo de audio ----------------------------------------------------
+    @property
+    def aberto(self):
+        """O microfone deixa a voz passar (nao esta mudo nem esperando a tecla do aperte para falar)."""
+        return not self.mudo and (not self.ptt or self.falando)
+
+    def _portao_voz(self, y):
+        """Abre/fecha a voz (mudo, aperte para falar) com rampa de 5 ms, sem estalo."""
+        alvo = 1.0 if self.aberto else 0.0
+        g0 = self._g_aberto
+        if g0 == alvo:
+            return y if alvo else np.zeros_like(y)
+        k = min(len(y), TRANSICAO)
+        rampa = np.full(len(y), alvo, dtype=np.float32)
+        rampa[:k] = np.linspace(g0, alvo, k, dtype=np.float32)
+        self._g_aberto = alvo
+        return y * rampa
+
     def _cb_entrada(self, indata, frames, tempo, status):
         self.ultimo_cb = time.monotonic()
+        if status and status.input_overflow:
+            self.estouros += 1
         mono = indata.mean(axis=1) if indata.shape[1] > 1 else indata[:, 0]
         mono = mono.astype(np.float32)
         self.pico_entrada = max(self.pico_entrada, float(np.max(np.abs(mono))))
-        y = self.processar(mono)
-        if self.mudo:
-            y = np.zeros_like(y)
+        y = self._portao_voz(self.processar(mono))
         som = self._misturar_sons(len(y))
         saida = y if som is None else np.clip(y + som, -1.0, 1.0)
+        anel = self.anel_voz
+        if anel is not None:
+            anel.escrever(saida)
         self.pico_saida = max(self.pico_saida, float(np.max(np.abs(saida))))
         n = min(len(y), N_ONDA)
         self.onda_ent = np.concatenate((self.onda_ent[n:], mono[-n:]))
@@ -612,6 +656,7 @@ def montar_tema(destaque):
 _TECLAS = {
     "SPACE": 0x20, "PAGEUP": 0x21, "PAGEDOWN": 0x22, "END": 0x23, "HOME": 0x24, "LEFT": 0x25,
     "UP": 0x26, "RIGHT": 0x27, "DOWN": 0x28, "INSERT": 0x2D, "DELETE": 0x2E, "PAUSE": 0x13,
+    "CAPSLOCK": 0x14,
 }
 _MODS = {"ALT": 1, "CTRL": 2, "SHIFT": 4, "WIN": 8}
 
@@ -698,6 +743,59 @@ class Atalhos(threading.Thread):
                         pass
 
 
+def mostrar_no_explorer(caminho):
+    """Abre a pasta com o arquivo ja selecionado."""
+    try:
+        subprocess.Popen(f'explorer /select,"{caminho}"')
+    except Exception:
+        pass
+
+
+def teclas_para_falar(combo):
+    """'Mouse4', 'V', 'Ctrl+Space'... -> lista de teclas virtuais que precisam estar seguradas."""
+    combo = (combo or "").strip()
+    if combo.upper() in TECLAS_MOUSE:
+        return [TECLAS_MOUSE[combo.upper()]]
+    par = analisar_atalho(combo) if combo else None
+    if not par:
+        return []
+    mods, tecla = par
+    return [vk for bit, vk in ((2, 0x11), (1, 0x12), (4, 0x10), (8, 0x5B)) if mods & bit] + [tecla]
+
+
+class SegurarParaFalar(threading.Thread):
+    """Aperte para falar: confere ~66 vezes por segundo se a tecla (ou botao do mouse) esta
+    segurada. Nao registra atalho: a tecla continua funcionando no jogo normalmente."""
+
+    def __init__(self, motor, ler_combo, ao_mudar=None):
+        super().__init__(name="aperte-para-falar", daemon=True)
+        self._motor, self._ler_combo, self._ao_mudar = motor, ler_combo, ao_mudar
+        self._fim = threading.Event()
+        self.start()
+
+    def run(self):
+        estado = ctypes.windll.user32.GetAsyncKeyState
+        estado.restype = ctypes.c_short
+        while not self._fim.wait(0.015):
+            m = self._motor
+            if not m.ptt:
+                if m.falando:
+                    m.falando = False
+                continue
+            teclas = teclas_para_falar(self._ler_combo())
+            segurando = bool(teclas) and all(estado(vk) & 0x8000 for vk in teclas)
+            if segurando != m.falando:
+                m.falando = segurando
+                if self._ao_mudar:
+                    try:
+                        self._ao_mudar()
+                    except Exception:
+                        pass
+
+    def parar(self):
+        self._fim.set()
+
+
 # ---------------------------------------------------------------------------
 # Nucleo: todo o estado do app, sempre acessado pela mesma thread
 # ---------------------------------------------------------------------------
@@ -738,6 +836,16 @@ class Nucleo:
         self.destaque = ler_destaque_windows()
         self.tema = montar_tema(self.destaque)
         self.ao_mudar = None  # avisado quando o estado muda (atualiza a bandeja)
+        self.avisar = None  # notificacao do Windows (texto): o App liga na bandeja
+        self.historico = collections.deque(maxlen=400)  # o que aconteceu (vai no diagnostico)
+        self.novidades = None  # {"versao", "texto"} depois de uma atualizacao: a tela mostra
+        self.cfg_existia = False  # havia configuracao antes desta abertura (nao e a primeira vez)
+        self.quedas = 0  # quantas vezes a transmissao caiu e foi religada (diagnostico)
+        self.mic_sumiu = False  # o microfone escolhido esta desconectado agora
+        self.gravador = None  # clipe.GravadorClipe quando "guardar os ultimos 30 s" esta ligado
+        self.ultimo_clipe = ""
+        self._auto = None  # perfil automatico em uso: {"indice", "programa", "antes", "visto"}
+        self._avisos = {}
         self._assin = None
         self._sujo = False
         self._t_religar = 0.0
@@ -752,10 +860,12 @@ class Nucleo:
 
     # --- ciclo de vida -----------------------------------------------------
     def preparar(self):
+        self.cfg_existia = ARQ_CONFIG.exists()
         try:
             self.cfg = json.loads(ARQ_CONFIG.read_text(encoding="utf-8"))
         except Exception:
             self.cfg = {}
+        self._registrar(f"AMP//MIX {VERSAO} abrindo ({'executável' if atualizador.empacotado() else 'código-fonte'})")
         cfg, m = self.cfg, self.motor
         m.ganho_db = min(max(float(cfg.get("ganho_db", 12.0)), 0.0), GANHO_MAX_DB)
         m.limitador = bool(cfg.get("limitador", True))
@@ -768,14 +878,21 @@ class Nucleo:
                 pass
         m.gate_db = min(max(float(voz.get("gate_db", -45.0)), -70.0), -15.0)
         m.eq = [min(max(float(v), -12.0), 12.0) for v in (voz.get("eq") or [0, 0, 0])][:3]
+        m.chiado = bool(voz.get("chiado"))
+        m.efeito.tipo = str(voz.get("efeito") or "")
+        m.ptt = bool(cfg.get("ptt"))
         for chave, vazio in (("disp", {}), ("perfis", []), ("prog_ocultos", []), ("sons", []),
-                             ("duplicar", {}), ("nivelador", {})):
+                             ("duplicar", {}), ("nivelador", {}), ("abaixar", {}), ("clipe", {})):
             if not isinstance(cfg.get(chave), type(vazio)):
                 cfg[chave] = vazio
         cfg["atalhos"] = {**ATALHOS_PADRAO, **(cfg.get("atalhos") or {})}
         self.roteador = mixer.Roteador()
         self.nivelador = mixer.Nivelador()
         self.nivelador.limite = 10 ** (float(cfg["nivelador"].get("limite_db", -12.0)) / 20)
+        ab = cfg["abaixar"]
+        self.nivelador.fonte = str(ab.get("fonte") or "discord.exe")
+        self.nivelador.quanto = 10 ** (min(max(float(ab.get("db", -12.0)), -30.0), -3.0) / 20)
+        self._ligar_clipe(bool(cfg["clipe"].get("ligado")))
         # se o microfone escolhido estiver desligado agora (headset sem fio), mantem a escolha
         # e religa quando ele voltar, em vez de trocar por outro microfone
         salvo = bool(cfg.get("entrada") and cfg.get("saida"))
@@ -788,26 +905,52 @@ class Nucleo:
                 self._t_religar = time.monotonic()
                 falta = self.entrada if not any(d[1] == self.entrada for d in self.entradas) else self.saida
                 self.erro, self.msg = True, f"desconectado: {falta}. Religo sozinho quando voltar"
+                self.mic_sumiu = True  # o App avisa assim que a bandeja existir
+                self._registrar(self.msg)
         self.sincronizar()
         self.nivelador.ligar(bool(cfg["nivelador"].get("ligado")))
+        self.nivelador.ligar_abaixar(bool(ab.get("ligado")))
         self._registrar_atalhos()
 
     def encerrar(self):
         self._salvar()
         if self.nivelador is not None:
             self.nivelador.ligar(False)  # devolve os volumes originais
+            self.nivelador.ligar_abaixar(False)
+        if self._auto:
+            self._aplicar_perfil(self._auto["antes"])  # perfil automatico: deixa como estava antes
+        if self.gravador is not None:
+            self.gravador.parar()
         for lista in self.dups.values():
             for d in lista:
                 d.parar()
         self.motor.parar()
+
+    # --- historico e avisos ------------------------------------------------
+    def _registrar(self, texto):
+        self.historico.append(time.strftime("%Y-%m-%d %H:%M:%S ") + str(texto))
+
+    def _avisar(self, texto, chave=None):
+        """Notificacao do Windows (a mesma chave nao repete em menos de 20 s)."""
+        self._registrar("aviso: " + texto)
+        chave = chave or texto
+        agora = time.monotonic()
+        if agora - self._avisos.get(chave, -99) < 20 or not self.avisar:
+            return
+        self._avisos[chave] = agora
+        try:
+            self.avisar(texto)
+        except Exception:
+            pass
 
     def _salvar(self):
         self._sujo = False
         m = self.motor
         self.cfg.update(
             entrada=self.entrada, saida=self.saida, ligado=self.quer_mic,
-            ganho_db=round(m.ganho_db, 1), limitador=m.limitador,
-            voz={"ia": m.ia, "gate": m.gate, "gate_db": m.gate_db, "comp": m.comp, "corte": m.corte, "eq": m.eq},
+            ganho_db=round(m.ganho_db, 1), limitador=m.limitador, ptt=m.ptt,
+            voz={"ia": m.ia, "gate": m.gate, "gate_db": m.gate_db, "comp": m.comp, "corte": m.corte, "eq": m.eq,
+                 "chiado": m.chiado, "efeito": m.efeito.tipo},
         )
         try:
             PASTA_CFG.mkdir(parents=True, exist_ok=True)
@@ -832,6 +975,7 @@ class Nucleo:
 
     def _falha(self, msg):
         self.erro, self.msg = True, msg
+        self._registrar("erro: " + str(msg))
         return {"ok": False, "msg": msg}
 
     # --- dispositivos do amplificador --------------------------------------
@@ -903,8 +1047,10 @@ class Nucleo:
         """Religa a transmissao sozinho se o microfone ou o cabo cair."""
         m = self.motor
         if not self.quer_mic:
+            self.mic_sumiu = False
             return
         if m.rodando and time.monotonic() - m.ultimo_cb < 2.0:
+            self.mic_sumiu = False  # religou por outro caminho (a pessoa escolheu outro microfone)
             return
         agora = time.monotonic()
         if agora - self._t_religar < 3.0:
@@ -914,11 +1060,20 @@ class Nucleo:
         m.parar()
         self._listar_audio(manter=True)
         if self._selecao():
-            if self._ligar() and caiu:
+            ok = self._ligar()
+            if ok and caiu:
+                self.quedas += 1
                 self.msg = "o áudio caiu e a transmissão foi religada"
+                self._registrar(self.msg)
+            if ok and self.mic_sumiu:
+                self.mic_sumiu = False
+                self._avisar(f"Microfone de volta ({self.entrada}): a transmissão foi religada.", "mic-voltou")
         else:
             falta = self.entrada if not any(d[1] == self.entrada for d in self.entradas) else self.saida
             self.erro, self.msg = True, f"desconectado: {falta}. Religo sozinho quando voltar"
+            if not self.mic_sumiu:
+                self.mic_sumiu = True
+                self._avisar(f"Desconectado: {falta}. O AMP//MIX religa sozinho quando ele voltar.", "mic-sumiu")
         self._mudou(salvar=False)
 
     # --- acoes: microfone --------------------------------------------------
@@ -961,6 +1116,17 @@ class Nucleo:
                 return self._falha(f"o redutor com IA não carregou: {e}")
         elif nome in ("gate", "comp", "corte"):
             setattr(m, nome, bool(valor))
+        elif nome == "chiado":
+            if valor and not m.chiado:
+                m._chiado = efeitos.RedutorChiado()  # objeto novo: aprende o fundo do zero
+            m.chiado = bool(valor)
+        elif nome == "efeito":
+            novo = efeitos.EfeitoVoz()  # troca o objeto inteiro: a thread de audio nunca ve um meio-termo
+            novo.tipo = str(valor or "")
+            m.efeito = novo
+            self._mudou()
+            nome_ef = efeitos.EfeitoVoz.NOMES.get(novo.tipo, "")
+            return self._ok(f"efeito de voz: {nome_ef}" if novo.tipo else "efeito de voz desligado")
         elif nome == "gate_db":
             m.gate_db = min(max(float(valor), -70.0), -15.0)
         elif nome in ("eq0", "eq1", "eq2"):
@@ -1048,6 +1214,14 @@ class Nucleo:
         return (next((n for i, n in self.destinos if i.lower() == alvo), None)
                 or next((self._nome(i, n) for i, n in self.todas_saidas if i.lower() == alvo), None)
                 or "outra saída")
+
+    def _nome_programa(self, chave):
+        """Nome de um programa pela chave (cs2.exe -> o nome que o Windows mostra, ou 'Cs2')."""
+        nome = next((f.nome for f in self.faixas if f.chave == chave), None)
+        if nome:
+            return nome
+        base = (chave or "").rsplit(".", 1)[0]
+        return {"discord": "Discord"}.get(base, base[:1].upper() + base[1:])
 
     def _id_saida(self, id_minusculo):
         """Id original de uma saida (inclusive oculta) a partir do id em minusculas, ou ''."""
@@ -1213,49 +1387,131 @@ class Nucleo:
         self._mudou()
         return self._ok(msg)
 
+    def ac_abaixar(self, campo, valor):
+        """Abaixar os outros programas enquanto alguem fala (no Discord, por padrao)."""
+        dados, nv = self.cfg["abaixar"], self.nivelador
+        msg = None
+        if campo == "ligado":
+            dados["ligado"] = bool(valor)
+            nv.ligar_abaixar(bool(valor))
+            nome = self._nome_programa(nv.fonte)
+            msg = (f"quando alguém falar no {nome}, os outros programas abaixam" if valor
+                   else "abaixar ao falarem: desligado")
+        elif campo == "fonte":
+            dados["fonte"] = nv.fonte = str(valor or "discord.exe").lower()
+        elif campo == "db":
+            dados["db"] = min(max(float(valor), -30.0), -3.0)
+            nv.quanto = 10 ** (dados["db"] / 20)
+        self._mudou()
+        return self._ok(msg)
+
+    # --- perfis ------------------------------------------------------------
+    def _capturar_perfil(self, nome):
+        """O estado atual (saida do PC; volume, mudo e saida de cada programa) como um perfil."""
+        return {
+            "nome": nome,
+            "saida": next((i for i, _ in self.todas_saidas if i.lower() == self.saida_pc), None),
+            "faixas": {
+                f.chave: {"vol": round(self.nivelador.volume_base(f), 3), "mudo": f.mudo(),
+                          "destino": self._id_saida(self.rotas.get(f.chave))}
+                for f in self.faixas
+            },
+        }
+
+    def _aplicar_perfil(self, perfil):
+        saida = perfil.get("saida")
+        if saida and saida.lower() != self.saida_pc and any(i == saida for i, _ in self.todas_saidas):
+            sistema.definir_saida_padrao(saida)
+        destinos = {i for i, _ in self.destinos} | {i for i, _ in self.todas_saidas}  # ocultas inclusive
+        for chave, dados in (perfil.get("faixas") or {}).items():
+            faixa = self._faixa(chave)
+            if not faixa:
+                continue
+            self.nivelador.definir_volume(faixa, dados.get("vol", 1.0))
+            faixa.definir_mudo(bool(dados.get("mudo")))
+            if self.roteador.disponivel and (not dados.get("destino") or dados["destino"] in destinos):
+                self._rotear(faixa, dados.get("destino"))
+
     def ac_perfil(self, acao, valor=None):
         perfis = self.cfg["perfis"]
         if acao == "salvar":
             nome = str(valor or "").strip()[:24]
             if not nome:
                 return self._falha("dê um nome ao perfil")
-            perfil = {
-                "nome": nome,
-                "saida": next((i for i, _ in self.todas_saidas if i.lower() == self.saida_pc), None),
-                "faixas": {
-                    f.chave: {"vol": round(self.nivelador.volume_base(f), 3), "mudo": f.mudo(),
-                              "destino": self._id_saida(self.rotas.get(f.chave))}
-                    for f in self.faixas
-                },
-            }
-            self.cfg["perfis"] = [p for p in perfis if p["nome"].lower() != nome.lower()] + [perfil]
+            antigo = next((p for p in perfis if p["nome"].lower() == nome.lower()), None)
+            perfil = self._capturar_perfil(nome)
+            if antigo and antigo.get("auto"):
+                perfil["auto"] = antigo["auto"]
+            self.cfg["perfis"] = [p for p in perfis if p is not antigo] + [perfil]
             self._mudou()
             return self._ok(f'perfil "{nome}" salvo')
+        if acao == "auto":  # valor = [indice, programa ('' = sem automatico)]
+            indice, programa = (list(valor or []) + [None, ""])[:2]
+            if not isinstance(indice, int) or not 0 <= indice < len(perfis):
+                return self._falha("perfil não encontrado")
+            programa = str(programa or "").lower()
+            for k, p in enumerate(perfis):
+                if programa and p.get("auto") == programa and k != indice:
+                    p.pop("auto", None)  # um programa liga um perfil so
+            if programa:
+                perfis[indice]["auto"] = programa
+            else:
+                perfis[indice].pop("auto", None)
+            self._mudou()
+            nome_prog = self._nome_programa(programa)
+            return self._ok(f'perfil "{perfis[indice]["nome"]}" entra sozinho quando {nome_prog} abrir, e sai quando fechar'
+                            if programa else f'perfil "{perfis[indice]["nome"]}": automático desligado')
         if not isinstance(valor, int) or not 0 <= valor < len(perfis):
             return self._falha("perfil não encontrado")
         perfil = perfis[valor]
         if acao == "apagar":
             perfis.pop(valor)
+            if self._auto and self._auto["indice"] == valor:
+                self._auto = None
             self._mudou()
             return self._ok(f'perfil "{perfil["nome"]}" apagado')
         try:
-            saida = perfil.get("saida")
-            if saida and saida.lower() != self.saida_pc and any(i == saida for i, _ in self.todas_saidas):
-                sistema.definir_saida_padrao(saida)
-            destinos = {i for i, _ in self.destinos} | {i for i, _ in self.todas_saidas}  # ocultas inclusive
-            for chave, dados in (perfil.get("faixas") or {}).items():
-                faixa = self._faixa(chave)
-                if not faixa:
-                    continue
-                self.nivelador.definir_volume(faixa, dados.get("vol", 1.0))
-                faixa.definir_mudo(bool(dados.get("mudo")))
-                if self.roteador.disponivel and (not dados.get("destino") or dados["destino"] in destinos):
-                    self._rotear(faixa, dados.get("destino"))
+            self._aplicar_perfil(perfil)
+            self._auto = None  # escolhido a mao: o automatico nao desfaz depois
             resultado = self._ok(f'perfil "{perfil["nome"]}" aplicado')
         except Exception as e:
             resultado = self._falha(f"não consegui aplicar o perfil: {e}")
         self.sincronizar()
         return resultado
+
+    def _perfis_automaticos(self):
+        """Programa de um perfil abriu: guarda como estava e aplica o perfil. Fechou (5 s sem
+        aparecer): volta ao que era antes."""
+        presentes = {f.chave for f in self.faixas}
+        agora = time.monotonic()
+        a = self._auto
+        if a:
+            if a["programa"] in presentes:
+                a["visto"] = agora
+            elif agora - a["visto"] > 5:
+                self._auto = None
+                try:
+                    self._aplicar_perfil(a["antes"])
+                except Exception as e:
+                    self._registrar(f"erro desfazendo o perfil automático: {e}")
+                self._avisar(f'{a["nome_prog"]} fechou: voltei ao que estava antes do perfil "{a["nome"]}".')
+                self._mudou(salvar=False)
+            return
+        for k, p in enumerate(self.cfg["perfis"]):
+            prog = p.get("auto")
+            if prog and prog in presentes:
+                nome_prog = self._nome_programa(prog)
+                antes = self._capturar_perfil("antes")
+                try:
+                    self._aplicar_perfil(p)
+                except Exception as e:
+                    self._registrar(f"erro aplicando o perfil automático: {e}")
+                    return
+                self._auto = {"indice": k, "programa": prog, "antes": antes, "visto": agora,
+                              "nome": p["nome"], "nome_prog": nome_prog}
+                self._avisar(f'{nome_prog} abriu: perfil "{p["nome"]}" aplicado. Ele sai sozinho quando o programa fechar.')
+                self._mudou(salvar=False)
+                return
 
     # --- acoes: soundboard -------------------------------------------------
     def ac_som_adicionar(self, caminhos):
@@ -1306,12 +1562,83 @@ class Nucleo:
         self.motor.parar_sons()
         return self._ok()
 
+    # --- clipes: ultimos 30 s do som do PC (e da sua voz) -------------------
+    def _ligar_clipe(self, ligar):
+        if ligar and self.gravador is None:
+            self.gravador = clipe.GravadorClipe()
+            self.gravador.iniciar()
+            self.motor.anel_voz = clipe.Anel() if self.cfg.get("clipe", {}).get("voz", True) else None
+        elif not ligar and self.gravador is not None:
+            self.gravador.parar()
+            self.gravador = None
+            self.motor.anel_voz = None
+
+    def ac_clipe(self, campo, valor):
+        dados = self.cfg["clipe"]
+        msg = None
+        if campo == "ligado":
+            dados["ligado"] = bool(valor)
+            self._ligar_clipe(bool(valor))
+            combo = (self.atalhos.efetivos.get("salvar_clipe") if self.atalhos else "") or self.cfg["atalhos"].get("salvar_clipe")
+            msg = (f"guardando os últimos {clipe.SEGUNDOS} s do som do PC: {combo or 'defina o atalho'} salva o clipe"
+                   if valor else "clipes desligados: nada mais é guardado")
+        elif campo == "voz":
+            dados["voz"] = bool(valor)
+            if self.gravador is not None:
+                self.motor.anel_voz = clipe.Anel() if valor else None
+        self._mudou()
+        return self._ok(msg)
+
+    def pasta_clipes(self):
+        return Path(sistema.pasta_documentos()) / PASTA_CLIPES_NOME
+
+    def ac_salvar_clipe(self):
+        g = self.gravador
+        if g is None:
+            return self._falha('ligue "Guardar os últimos 30 s" nos Ajustes para salvar clipes')
+        try:
+            pasta = self.pasta_clipes()
+            pasta.mkdir(parents=True, exist_ok=True)
+            caminho = pasta / time.strftime("clipe %Y-%m-%d %H-%M-%S.wav")
+            duracao = g.salvar(caminho, voz=self.motor.anel_voz)
+        except Exception as e:
+            return self._falha(f"não consegui salvar o clipe: {e}")
+        self.ultimo_clipe = str(caminho)
+        self._registrar(f"clipe salvo: {caminho.name} ({duracao:.0f} s)")
+        self._mudou(salvar=False)
+        return self._ok(f"clipe de {duracao:.0f} s salvo em Documentos\\{PASTA_CLIPES_NOME}")
+
+    def ac_som_ultimo_clipe(self):
+        """O ultimo clipe salvo vira um efeito do soundboard."""
+        if not self.ultimo_clipe or not os.path.exists(self.ultimo_clipe):
+            return self._falha("ainda não há clipe salvo nesta sessão")
+        return self.ac_som_adicionar([self.ultimo_clipe])
+
+    def ac_abrir_clipes(self):
+        pasta = self.pasta_clipes()
+        pasta.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(pasta))
+        return self._ok()
+
+    # --- aperte para falar ---------------------------------------------------
+    def ac_ptt(self, ligar):
+        m = self.motor
+        tecla = self.cfg["atalhos"].get("falar", "")
+        m.ptt = bool(ligar)
+        self._mudou()
+        if ligar and not teclas_para_falar(tecla):
+            return self._falha('aperte para falar ligado, mas falta escolher a tecla (em "Atalhos", logo abaixo)')
+        return self._ok(f"aperte para falar: o microfone só abre segurando {tecla}" if ligar
+                        else "aperte para falar desligado: o microfone fica sempre aberto")
+
     # --- acoes: ajustes ----------------------------------------------------
     def _registrar_atalhos(self):
         if self.atalhos is None:
             return
         mapa = {}
         for nome, combo in self.cfg["atalhos"].items():
+            if nome == "falar":
+                continue  # lida segurada pela SegurarParaFalar, sem registrar (o jogo continua recebendo)
             padrao = combo and combo == ATALHOS_PADRAO.get(nome)
             mapa[nome] = [combo] + (ATALHOS_ALTERNATIVOS.get(nome, []) if padrao else [])
         for som in self.cfg["sons"]:
@@ -1321,7 +1648,8 @@ class Nucleo:
 
     def ac_atalho(self, nome, combo):
         combo = str(combo or "")
-        if combo and not analisar_atalho(combo):
+        valido = teclas_para_falar(combo) if nome == "falar" else analisar_atalho(combo)
+        if combo and not valido:
             return self._falha("combinação de teclas inválida")
         if nome in self.cfg["atalhos"]:
             self.cfg["atalhos"][nome] = combo
@@ -1342,6 +1670,8 @@ class Nucleo:
         if nome in ("ganho_mais", "ganho_menos"):
             self.ac_ganho(m.ganho_db + (2 if nome == "ganho_mais" else -2))
             return None
+        if nome == "salvar_clipe":
+            return self.ac_salvar_clipe()["msg"]
         if nome == "parar_sons":
             m.parar_sons()
         elif nome.startswith("som:"):
@@ -1387,6 +1717,87 @@ class Nucleo:
         return self._ok("ícone fica sempre visível na barra de tarefas" if ligar
                         else "ícone volta para dentro da setinha da barra de tarefas")
 
+    # --- diagnostico ---------------------------------------------------------
+    def texto_diagnostico(self):
+        """Tudo o que ajuda a achar um problema, em texto. Fica no PC: a pessoa manda se quiser."""
+        import platform
+        m, cfg, nv = self.motor, self.cfg, self.nivelador
+        nomes_saida = dict(self.todas_saidas)
+        nomes_entrada = dict(sistema.listar_entradas())
+        papeis = ("sons", "multimídia", "chamadas")
+        L = []
+        t = L.append
+        t(f"AMP//MIX {VERSAO} · diagnóstico de {time.strftime('%d/%m/%Y %H:%M:%S')}")
+        t(f"Executável: {'sim' if atualizador.empacotado() else 'não (código-fonte)'} · Windows {platform.version()} "
+          f"· {os.cpu_count()} núcleos · Python {platform.python_version()}")
+        try:
+            eu = psutil.Process()
+            t(f"Memória do app: {eu.memory_info().private / 2**20:.0f} MB · prioridade {eu.nice()} · "
+              f"processador do PC agora: {psutil.cpu_percent(0.3):.0f}%")
+        except Exception:
+            pass
+        t("")
+        t("== MICROFONE")
+        t(f"Transmitindo: {'sim' if m.rodando else 'não'} (quer ligado: {self.quer_mic}) · mudo: {m.mudo} · "
+          f"aperte para falar: {m.ptt} (tecla: {cfg['atalhos'].get('falar') or 'nenhuma'})")
+        t(f"Entrada: {self.entrada or '-'}")
+        t(f"Saída: {self.saida or '-'}")
+        t(f"Ganho: +{m.ganho_db:.1f} dB · limitador: {m.limitador} · IA: {m.ia} · chiado: {m.chiado} · portão: {m.gate} "
+          f"({m.gate_db:.0f} dB) · ganho automático: {m.comp} · corte de graves: {m.corte} · EQ: {m.eq} · "
+          f"efeito: {m.efeito.tipo or 'nenhum'} · retorno: {m.monitor}")
+        cabo = m._cabo
+        t(f"Saúde do áudio: quedas religadas {self.quedas} · blocos perdidos na captura {m.estouros} · "
+          f"faltas no buffer {cabo.faltas if cabo else '-'} · atraso encurtado {cabo.buffer.pulos if cabo else '-'}")
+        t(f"Mensagem atual: {self.msg}")
+        t("")
+        t("== DISPOSITIVOS DO WINDOWS")
+        for fluxo, lista in ((0, nomes_saida), (1, nomes_entrada)):
+            rotulo = "Saída padrão" if fluxo == 0 else "Microfone padrão"
+            partes = []
+            for papel, nome_papel in enumerate(papeis):
+                ident = sistema._padrao(fluxo, papel) or ""
+                partes.append(f"{nome_papel}: {lista.get(ident, ident or '-')}")
+            t(f"{rotulo} → " + " · ".join(partes))
+        t("Saídas: " + " | ".join(n for _, n in self.todas_saidas))
+        t("Microfones: " + " | ".join(nomes_entrada.values()))
+        t(f"Dispositivos do amplificador (PortAudio): entradas {[d[1] for d in self.entradas]}; "
+          f"saídas {[d[1] for d in self.saidas]}")
+        t(f"VB-CABLE: {'sim' if any('cable input' in d[1].lower() for d in self.saidas) else 'NÃO ENCONTRADO'} · "
+          f"Voicemeeter instalado: {self.voicemeeter}")
+        t("")
+        t("== MIXER")
+        t(f"Teto de volume: {nv.ligado} ({cfg['nivelador'].get('limite_db', -12)} dB) · abaixar ao falarem: {nv.abaixar} "
+          f"(fonte {nv.fonte}, {cfg['abaixar'].get('db', -12)} dB)")
+        for f in self.faixas:
+            t(f"  {f.nome} [{f.chave}] vol {nv.volume_base(f):.2f} mudo {f.mudo()} tocando {f.ativo} "
+              f"saída {self._nome_saida(self._id_saida(self.rotas.get(f.chave)))} cópia {cfg['duplicar'].get(f.chave, '-')}")
+        t(f"Perfis: {[(p['nome'], p.get('auto', '')) for p in cfg['perfis']]} · automático agora: "
+          f"{self._auto['nome'] if self._auto else '-'}")
+        t("")
+        t("== ATALHOS")
+        efet = self.atalhos.efetivos if self.atalhos else {}
+        falhas = self.atalhos.falhas if self.atalhos else set()
+        for nome, combo in cfg["atalhos"].items():
+            t(f"  {nome}: {combo or '-'} → valendo {efet.get(nome, '-')}{' (EM USO POR OUTRO PROGRAMA)' if nome in falhas else ''}")
+        t(f"Efeitos do soundboard: {len(cfg['sons'])} · clipes: {bool(self.gravador)} "
+          f"({'erro: ' + self.gravador.erro if self.gravador and self.gravador.erro else 'ok'})")
+        t(f"Iniciar com o Windows: {sistema.inicia_com_windows()} · atualização: {self.atualizacao}")
+        t("")
+        t("== O QUE ACONTECEU (mais recente por último)")
+        L.extend(self.historico)
+        return "\n".join(L) + "\n"
+
+    def ac_diagnostico(self):
+        try:
+            pasta = Path(sistema.pasta_area_de_trabalho())
+            caminho = pasta / time.strftime("AMP-MIX diagnóstico %Y-%m-%d %H%M.txt")
+            caminho.write_text(self.texto_diagnostico(), encoding="utf-8")
+        except Exception as e:
+            return self._falha(f"não consegui gerar o diagnóstico: {e}")
+        self._registrar(f"diagnóstico salvo: {caminho}")
+        mostrar_no_explorer(caminho)
+        return self._ok(f"diagnóstico salvo na Área de Trabalho ({caminho.name}): mande esse arquivo para quem cuida do app")
+
     @staticmethod
     def _meus_pids():
         """O app e os processos que ele abriu (navegador embutido): ficam fora do mixer."""
@@ -1400,7 +1811,15 @@ class Nucleo:
         if nome in ("aba", "so_ativos", "ver_ocultos", "auto_atualizar"):
             self.cfg[nome] = valor
             self._sujo = True
+        elif nome == "novidades_lidas":
+            self.novidades = None
+            self._mudou(salvar=False)
         return self._ok()
+
+    def definir_novidades(self, versao, texto):
+        self.novidades = {"versao": versao, "texto": texto}
+        self._registrar(f"atualizado para {versao}")
+        self._mudou(salvar=False)
 
     # --- leitura -----------------------------------------------------------
     def sincronizar(self):
@@ -1426,6 +1845,8 @@ class Nucleo:
         except Exception:
             self.mestre = None
         self.nivelador.definir_fontes(self.faixas, self.mestre)
+        if self._auto or any(p.get("auto") for p in cfg["perfis"]):
+            self._perfis_automaticos()
         rotas = {}
         for f in self.faixas:
             pode = self.roteador.disponivel and f.pids
@@ -1468,6 +1889,8 @@ class Nucleo:
                 "ganho": m.ganho_db, "ganho_max": GANHO_MAX_DB,
                 "ia": m.ia, "ia_ok": redutor_ia.disponivel(),
                 "gate": m.gate, "gate_db": m.gate_db, "comp": m.comp, "corte": m.corte, "eq": m.eq,
+                "chiado": m.chiado, "efeito": m.efeito.tipo, "efeitos": EFEITOS_VOZ,
+                "ptt": m.ptt, "tecla_falar": cfg["atalhos"].get("falar", ""),
                 "retorno": m.monitor,
                 "entradas": [d[1] for d in self.entradas],
                 "saidas": [d[1] for d in self.saidas],
@@ -1484,7 +1907,17 @@ class Nucleo:
                 if self.mestre else None,
             },
             "nivelador": {"ligado": nv.ligado, "limite_db": float(cfg["nivelador"].get("limite_db", -12.0))},
-            "perfis": [p["nome"] for p in cfg["perfis"]],
+            "abaixar": {"ligado": nv.abaixar, "fonte": nv.fonte, "db": float(cfg["abaixar"].get("db", -12.0)),
+                        "fonte_nome": self._nome_programa(nv.fonte)},
+
+            "perfis": [{"nome": p["nome"], "auto": p.get("auto", ""),
+                        "auto_nome": self._nome_programa(p["auto"]) if p.get("auto") else "",
+                        "ativo": bool(self._auto and self._auto["indice"] == k)}
+                       for k, p in enumerate(cfg["perfis"])],
+            "clipe": {"ligado": self.gravador is not None, "voz": bool(cfg["clipe"].get("voz", True)),
+                      "segundos": clipe.SEGUNDOS, "ultimo": os.path.basename(self.ultimo_clipe),
+                      "erro": (self.gravador.erro or "") if self.gravador else ""},
+            "novidades": self.novidades,
             "destinos": [{"id": i, "nome": n} for i, n in self.destinos],
             "duplicar": duplicador is not None,
             "faixas": [
@@ -1512,7 +1945,7 @@ class Nucleo:
         """Dados que mudam a cada quadro: medidores, onda, espectro e picos."""
         m = self.motor
         q = {"rev": self.rev, "oculto": self.oculto, "rodando": m.rodando, "limitando": m.limitando,
-             "sons": m.sons_tocando}
+             "sons": m.sons_tocando, "falando": m.falando}
         if aba == "mini":
             q["oculto"] = not self.mini_visivel
             if not self.mini_visivel:
@@ -1522,8 +1955,9 @@ class Nucleo:
             q["picos"] = {f.chave: round(f.pico(), 4) for f in self.faixas}
             if self.mestre:
                 q["picos"]["~mestre"] = round(self.mestre.pico(), 4)
-            if nv.ligado:
+            if nv.gerenciando:
                 q["red"] = {c: round(nv.reducao_db(c), 1) for c, v in nv.fator.items() if v < 0.995}
+            q["abaixando"] = nv.voz_agora
             return q
         if aba != "mic":
             return q
@@ -1535,6 +1969,7 @@ class Nucleo:
         q["gate"] = m.gate_aberto
         q["voz"] = round(m.prob_voz, 2) if m.ia else None
         q["comp"] = round(m.comp_db, 1)
+        q["chiado"] = round(m._chiado.reducao_db, 1) if m.chiado else None
         if m.rodando:
             passo = 10
             q["oe"] = np.round(m.onda_ent[-N_PONTOS * passo::passo], 3).tolist()
@@ -1557,7 +1992,10 @@ class Api:
         return self._n.chamar(self._n.estado)
 
     def quadro(self, aba):
-        return self._n.chamar(self._n.quadro, aba)
+        q = self._n.chamar(self._n.quadro, aba)
+        if aba != "mini" and self._app is not None:
+            q["eco"] = self._app.economia()  # janela sem foco ou coberta: a tela anima menos
+        return q
 
     def icones(self, chaves):
         return self._n.chamar(self._n.icones, set(chaves))
@@ -1570,6 +2008,7 @@ class Api:
         try:
             return self._n.chamar(funcao, *(args or []))
         except Exception as e:
+            self._n._registrar(f"erro na ação {acao}{tuple(args or [])}: {e!r}")
             return {"ok": False, "msg": f"erro: {e}"}
 
     def escolher_sons(self):
@@ -1599,6 +2038,150 @@ class Api:
 
 
 # ---------------------------------------------------------------------------
+# Roda do mouse em cima do icone da bandeja: volume geral
+# ---------------------------------------------------------------------------
+class _MSLLHOOK(ctypes.Structure):
+    _fields_ = [("pt", wintypes.POINT), ("mouseData", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("extra", ctypes.c_size_t)]
+
+
+class _IdIcone(ctypes.Structure):  # NOTIFYICONIDENTIFIER
+    _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND), ("uID", wintypes.UINT),
+                ("guidItem", ctypes.c_byte * 16)]
+
+
+def _pixels_reais():
+    """Esta thread passa a ver coordenadas em pixels reais (o app nao usa a escala do Windows,
+    mas o retangulo do icone da bandeja vem sempre em pixels reais)."""
+    try:
+        ctypes.windll.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))  # por monitor v2
+    except Exception:
+        pass
+
+
+class RodaNaBandeja:
+    """O Windows nao conta ao icone da bandeja que a roda girou. Uma checagem leve (7x por segundo)
+    ve se o cursor esta em cima do icone; so entao um gancho de mouse de baixo nivel liga e olha a
+    roda, e desliga sozinho quando o cursor sai. Fora disso ele nem existe (nao pesa no mouse dos
+    jogos). `ao_rolar(passos)`: +1 por clique para cima."""
+
+    def __init__(self, icone, ao_rolar):
+        self.icone, self.ao_rolar = icone, ao_rolar
+        self._ate = 0.0
+        self._tid = None
+        self._trava = threading.Lock()
+        self._fila = collections.deque()
+        self._tem = threading.Event()
+        self._ret = (0.0, None)
+        self._fim = threading.Event()
+        threading.Thread(target=self._aplicar, name="roda-bandeja", daemon=True).start()
+        threading.Thread(target=self._vigiar, name="roda-vigia", daemon=True).start()
+
+    def _vigiar(self):
+        _pixels_reais()
+        while not self._fim.wait(0.15):
+            if self._tid is None:
+                try:
+                    if self.cursor_em_cima():
+                        self.passou_por_cima()
+                except Exception:
+                    pass
+
+    def parar(self):
+        self._fim.set()
+
+    def passou_por_cima(self):
+        """Chamado quando o icone recebe WM_MOUSEMOVE."""
+        self._ate = time.monotonic() + 2.5
+        with self._trava:
+            if self._tid is None:
+                self._tid = -1
+                threading.Thread(target=self._gancho, name="roda-gancho", daemon=True).start()
+
+    def _retangulo(self):
+        agora = time.monotonic()
+        if agora - self._ret[0] < 0.5:
+            return self._ret[1]
+        r = wintypes.RECT()
+        sh = ctypes.windll.shell32
+        sh.Shell_NotifyIconGetRect.argtypes = [ctypes.POINTER(_IdIcone), ctypes.POINTER(wintypes.RECT)]
+        sh.Shell_NotifyIconGetRect.restype = ctypes.c_long
+        ok = False
+        # o pystray passa o numero do icone num campo de nome errado ("hID"), entao o Windows o registra
+        # como 0; o id do objeto fica de reserva para uma versao corrigida
+        for uid in (0, id(self.icone) & 0xFFFFFFFF):
+            ident = _IdIcone(ctypes.sizeof(_IdIcone), self.icone._hwnd, uid)
+            if sh.Shell_NotifyIconGetRect(ctypes.byref(ident), ctypes.byref(r)) == 0 and r.right > r.left:
+                ok = True
+                break
+        self._ret = (agora, r if ok else None)
+        return self._ret[1]
+
+    def cursor_em_cima(self, p=None):
+        """p: posicao em pixels reais (a do gancho); sem p, le o cursor (a thread precisa de _pixels_reais)."""
+        r = self._retangulo()
+        if r is None:
+            return False
+        if p is None:
+            p = wintypes.POINT()
+            ctypes.windll.user32.GetCursorPos(ctypes.byref(p))
+        return r.left <= p.x < r.right and r.top <= p.y < r.bottom
+
+    def _gancho(self):
+        _pixels_reais()
+        u, k = ctypes.windll.user32, ctypes.windll.kernel32
+        TIPO = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+        u.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+        u.CallNextHookEx.restype = ctypes.c_ssize_t
+        u.SetWindowsHookExW.argtypes = [ctypes.c_int, TIPO, ctypes.c_void_p, wintypes.DWORD]
+        u.SetWindowsHookExW.restype = ctypes.c_void_p
+        u.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+        k.GetModuleHandleW.restype = ctypes.c_void_p
+
+        def chamada(codigo, wparam, lparam):
+            if codigo == 0 and wparam == 0x020A:  # WM_MOUSEWHEEL
+                dados = ctypes.cast(lparam, ctypes.POINTER(_MSLLHOOK)).contents  # posicao em pixels reais
+                if not self.cursor_em_cima(dados.pt):
+                    return u.CallNextHookEx(None, codigo, wparam, lparam)
+                delta = ctypes.c_short(dados.mouseData >> 16).value
+                self._fila.append(delta / 120)
+                self._tem.set()
+                self._ate = time.monotonic() + 2.5
+                return 1  # a rodada era para o icone: nao passa adiante
+            return u.CallNextHookEx(None, codigo, wparam, lparam)
+
+        proc = TIPO(chamada)  # referencia viva enquanto o gancho existir
+        gancho = u.SetWindowsHookExW(14, proc, k.GetModuleHandleW(None), 0)  # WH_MOUSE_LL
+        self._tid = k.GetCurrentThreadId()
+        msg = wintypes.MSG()
+        u.SetTimer(None, 0, 300, None)
+        try:
+            while gancho and u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == 0x0113 and time.monotonic() > self._ate and not self.cursor_em_cima():  # WM_TIMER
+                    break
+                u.DispatchMessageW(ctypes.byref(msg))
+        finally:
+            if gancho:
+                u.UnhookWindowsHookEx(gancho)
+            with self._trava:
+                self._tid = None
+
+    def _aplicar(self):
+        """Fora do gancho (que precisa responder na hora): soma as rodadas e muda o volume."""
+        while True:
+            self._tem.wait()
+            self._tem.clear()
+            passos = 0.0
+            while self._fila:
+                passos += self._fila.popleft()
+            if passos:
+                try:
+                    self.ao_rolar(passos)
+                except Exception:
+                    pass
+
+
+# ---------------------------------------------------------------------------
 # Janela + bandeja
 # ---------------------------------------------------------------------------
 class App:
@@ -1613,6 +2196,9 @@ class App:
         self._icones = {}
         self._estado_icone = None
         self._trava_atualizacao = threading.Lock()
+        self._eco, self._t_eco = 0, 0.0
+        self.roda = None
+        self._titulo_volume_ate = 0.0
         api = Api(nucleo)
         api._app = self
         nucleo.oculto = na_bandeja
@@ -1632,9 +2218,75 @@ class App:
         self.mini.events.closing += self._ao_fechar_mini
         self._t_mini = self._t_mostrou = 0.0
         self._criar_bandeja()
+        nucleo.avisar = self._notificar
         threading.Thread(target=self._ouvir_outra_copia, name="instancia", daemon=True).start()
         nucleo.atalhos = Atalhos(self._atalho, lambda: nucleo.chamar(nucleo._mudou, False))
         nucleo.chamar(nucleo._registrar_atalhos)
+        self.falar = SegurarParaFalar(nucleo.motor, lambda: nucleo.cfg.get("atalhos", {}).get("falar", ""),
+                                      ao_mudar=self._atualizar_bandeja_seguro)
+
+    def _notificar(self, texto):
+        if self.bandeja is not None:
+            try:
+                self.bandeja.notify(texto, TITULO)
+            except Exception:
+                pass
+
+    def _atualizar_bandeja_seguro(self):
+        if self.bandeja is not None:
+            try:
+                self._atualizar_bandeja()
+            except Exception:
+                pass
+
+    def economia(self):
+        """0: janela em primeiro plano; 1: aberta mas sem foco; 2: coberta, minimizada ou escondida.
+        A tela anima menos (1) ou para de animar (2): com um jogo na frente ela so gastava processador."""
+        agora = time.monotonic()
+        if agora - self._t_eco < 0.25:
+            return self._eco
+        self._t_eco = agora
+        eco = 0
+        try:
+            u = self._user32()
+            u.GetForegroundWindow.restype = ctypes.c_void_p
+            u.IsIconic.argtypes = u.IsWindowVisible.argtypes = [ctypes.c_void_p]
+            u.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.RECT)]
+            u.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+            hwnd, fg = self._hwnd(), u.GetForegroundWindow()
+            if not hwnd or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd):
+                eco = 2
+            elif fg and fg != hwnd:
+                eco = 1
+                classe = ctypes.create_unicode_buffer(64)
+                u.GetClassNameW(fg, classe, 64)
+                if classe.value not in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+                    a, b = wintypes.RECT(), wintypes.RECT()
+                    u.GetWindowRect(hwnd, ctypes.byref(a))
+                    u.GetWindowRect(fg, ctypes.byref(b))
+                    if b.left <= a.left and b.top <= a.top and b.right >= a.right and b.bottom >= a.bottom:
+                        eco = 2  # a janela da frente (jogo em tela cheia, janela maximizada) cobre esta
+        except Exception:
+            eco = 0
+        self._eco = eco
+        return eco
+
+    def _rolar_volume(self, passos):
+        """Roda do mouse no icone da bandeja: volume geral, 2% por clique."""
+        n = self.n
+
+        def mudar():
+            if n.mestre is None:
+                return None
+            novo = min(max(n.nivelador.volume_base(n.mestre) + 0.02 * passos, 0.0), 1.0)
+            n.ac_mestre("vol", round(novo, 2))
+            n._mudou(salvar=False)
+            return novo
+
+        novo = n.chamar(mudar)
+        if novo is not None and self.bandeja is not None:
+            self._titulo_volume_ate = time.monotonic() + 2.0
+            self.bandeja.title = f"{TITULO} · volume geral {round(novo * 100)}%"
 
     @staticmethod
     def _altura():
@@ -1666,6 +2318,10 @@ class App:
         self._barra_titulo()
         self._vigiar_foco_mini()
         threading.Thread(target=self._icone_visivel_na_primeira_vez, daemon=True).start()
+        threading.Thread(target=self._novidades_da_versao, daemon=True).start()
+        if self.n.mic_sumiu:  # o microfone escolhido nao estava conectado quando o app abriu
+            self.n.chamar(lambda: self.n._avisar(
+                f"Microfone desconectado: {self.n.entrada}. O AMP//MIX religa sozinho quando ele voltar.", "mic-sumiu"))
         if self.n.oculto:  # abriu direto na bandeja (inicio com o Windows)
             time.sleep(4)
             if self.n.oculto:
@@ -1685,6 +2341,23 @@ class App:
                 proxima_checagem = time.monotonic() + 6 * 3600
                 if self.n.cfg.get("auto_atualizar", True):
                     threading.Thread(target=self.verificar_atualizacao, daemon=True).start()
+
+    def _novidades_da_versao(self):
+        """Primeira abertura depois de uma atualizacao: mostra o que mudou (notas da versao no GitHub)."""
+        n = self.n
+        vista = n.cfg.get("versao_vista")
+        if vista == VERSAO:
+            return
+        n.cfg["versao_vista"] = VERSAO
+        n._sujo = True
+        if not atualizador.empacotado() or not (vista or n.cfg_existia):
+            return  # instalacao nova (ou rodando pelo codigo): nao ha o que contar
+        try:
+            texto = atualizador.notas_da_versao(VERSAO)
+        except Exception:
+            texto = ""
+        n.chamar(n.definir_novidades, VERSAO, texto or "Veja o que mudou na página do AMP//MIX no GitHub.")
+        self._notificar(f"AMP//MIX atualizado para a versão {VERSAO}. Abra a janela para ver o que mudou.")
 
     def _icone_visivel_na_primeira_vez(self):
         """Na primeira vez que este executavel roda, tira o icone de dentro da setinha.
@@ -1795,7 +2468,8 @@ class App:
 
     def _atalho(self, nome):
         texto = self.n.chamar(self.n.disparar_atalho, nome)
-        if texto and self.bandeja is not None and self.n.oculto:
+        sempre = nome == "salvar_clipe"  # quem esta jogando precisa saber que o clipe foi salvo
+        if texto and self.bandeja is not None and (self.n.oculto or sempre):
             try:
                 self.bandeja.notify(texto, TITULO)
             except Exception:
@@ -1808,6 +2482,19 @@ class App:
             from PIL import Image
 
             self.bandeja = pystray.Icon("AmplificadorMic", self._icone(), TITULO, menu=pystray.Menu(self._menu))
+            try:  # roda do mouse em cima do icone muda o volume geral
+                from pystray._util import win32 as pw
+                self.roda = RodaNaBandeja(self.bandeja, self._rolar_volume)
+                original = self.bandeja._message_handlers[pw.WM_NOTIFY]
+
+                def ao_notificar(wparam, lparam, original=original):
+                    if lparam == 0x0200:  # WM_MOUSEMOVE: o cursor esta em cima do icone
+                        self.roda.passou_por_cima()
+                    return original(wparam, lparam)
+
+                self.bandeja._message_handlers[pw.WM_NOTIFY] = ao_notificar
+            except Exception:
+                self.roda = None
             self.bandeja.run_detached()
             self.n.ao_mudar = self._atualizar_bandeja
         except Exception:
@@ -1826,11 +2513,16 @@ class App:
 
     def _icone(self):
         """Simbolo do microfone (sem moldura, como os icones do sistema) com uma bolinha de estado:
-        verde no ar, vermelha no mudo, cinza parado."""
+        verde no ar, vermelha no mudo, azul esperando a tecla do aperte para falar, laranja com o
+        microfone desconectado, cinza parado."""
         from PIL import Image, ImageDraw
 
-        m = self.n.motor
-        estado = ("mudo" if m.mudo else "no_ar") if m.rodando else "parado", self.n.voicemeeter, self._cor_bandeja()
+        m, n = self.n.motor, self.n
+        if m.rodando:
+            situacao = "mudo" if m.mudo else ("espera" if m.ptt and not m.falando else "no_ar")
+        else:
+            situacao = "falta" if n.quer_mic else "parado"
+        estado = situacao, n.voicemeeter, self._cor_bandeja()
         self._estado_icone = estado
         if estado not in self._icones:
             T, cor = 256, estado[2]
@@ -1841,7 +2533,8 @@ class App:
             d.arc((48, 66, 208, 206), start=0, end=180, fill=cor, width=g)
             d.line((128, 204, 128, 236), fill=cor, width=g)
             d.line((84, 236, 172, 236), fill=cor, width=g)
-            ponto = {"no_ar": "#2bff88", "mudo": "#ff3358", "parado": "#8a93a8"}[estado[0]]
+            ponto = {"no_ar": "#2bff88", "mudo": "#ff3358", "parado": "#8a93a8", "falta": "#ff9f1a",
+                     "espera": "#3da9ff"}[estado[0]]
             d.ellipse((160, 156, 252, 248), fill=(0, 0, 0, 0))  # recorte em volta da bolinha
             d.ellipse((172, 168, 240, 236), fill=ponto)
             if estado[1]:  # conflito com o Voicemeeter
@@ -1852,10 +2545,14 @@ class App:
         return self._icones[estado]
 
     def _atualizar_bandeja(self):
-        m = self.n.motor
-        estado = "microfone mudo" if m.rodando and m.mudo else "no ar" if m.rodando else "microfone parado"
-        titulo = f"{TITULO} · {estado}" + (" · (!) conflito com o Voicemeeter" if self.n.voicemeeter else "")
-        if self.bandeja.title != titulo:
+        m, n = self.n.motor, self.n
+        if m.rodando:
+            estado = "microfone mudo" if m.mudo else (
+                ("falando" if m.falando else "aperte para falar") if m.ptt else "no ar")
+        else:
+            estado = "microfone desconectado: religa sozinho" if n.quer_mic else "microfone parado"
+        titulo = f"{TITULO} · {estado}" + (" · (!) conflito com o Voicemeeter" if n.voicemeeter else "")
+        if self.bandeja.title != titulo and time.monotonic() > self._titulo_volume_ate:
             self.bandeja.title = titulo
         anterior = self._estado_icone
         icone = self._icone()
@@ -1890,14 +2587,25 @@ class App:
         yield Item("Teto de volume (nivelador)", acao(lambda: n.ac_nivelador("ligado", not n.nivelador.ligado)),
                    checked=lambda item: bool(n.nivelador and n.nivelador.ligado))
         yield Menu.SEPARATOR
+        yield Item("Abaixar os outros quando falarem", acao(lambda: n.ac_abaixar("ligado", not n.nivelador.abaixar)),
+                   checked=lambda item: bool(n.nivelador and n.nivelador.abaixar))
+        yield Menu.SEPARATOR
         yield Item("Amplificador de microfone ligado", acao(n.ac_alternar_mic), checked=lambda item: m.rodando)
         yield Item("Microfone mudo", acao(n.ac_alternar_mudo), checked=lambda item: m.mudo)
+        yield Item("Aperte para falar", acao(lambda: n.ac_ptt(not m.ptt)), checked=lambda item: m.ptt)
+        yield Item("Efeito de voz", Menu(*[
+            Item(nome, acao(n.ac_voz, "efeito", tipo), radio=True, checked=lambda item, t=tipo: m.efeito.tipo == t)
+            for tipo, nome in EFEITOS_VOZ
+        ]))
         yield Item("Ganho do microfone", Menu(*[
             Item(f"+{db} dB" if db else "0 dB (sem ganho)", acao(n.ac_ganho, db), radio=True,
                  checked=lambda item, db=db: abs(m.ganho_db - db) < 0.01)
             for db in (0, 6, 12, 18, 24, 30, 36)
         ]))
         yield Menu.SEPARATOR
+        if n.gravador is not None:
+            yield Item(f"Salvar clipe (últimos {clipe.SEGUNDOS} s)", lambda icone, item: self._atalho("salvar_clipe"))
+        yield Item("Gerar diagnóstico", lambda icone, item: self._notificar(n.chamar(n.ac_diagnostico)["msg"]))
         if n.atualizacao["pronta"] and atualizador.empacotado():
             yield Item(f"Reiniciar para atualizar (v{n.atualizacao['nova']})", lambda icone, item: self.reiniciar())
         yield Item("Sair", lambda icone, item: self.sair())
