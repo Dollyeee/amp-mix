@@ -10,6 +10,7 @@ janela nativa.
 
 import colorsys
 import ctypes
+import gc
 import json
 import math
 import os
@@ -42,15 +43,20 @@ try:  # copia o som de um programa para uma segunda saida (opcional)
 except Exception:
     duplicador = None
 
-VERSAO = "3.1.1"
+VERSAO = "3.1.2"
 TITULO = "AMP//MIX"
 TITULO_MINI = "AMP//MIX mini"
 EVENTO_MOSTRAR = "AmplificadorMic_mostrar_janela"
 MINI_TAM = (370, 540)  # mini-mixer, em pixels logicos
 TAXA = 48000
 TETO = 0.89  # -1 dBFS: o limitador nao deixa o sinal passar disso
-ALVO_MS = 30  # atraso de seguranca entre captura e reproducao
-MAX_MS = 120  # acima disso o buffer e encurtado (relogios dessincronizados)
+ALVO_MS = 20  # atraso de seguranca entre captura e reproducao
+MAX_MS = 90  # acima disso o buffer e encurtado (relogios dessincronizados)
+# folga dos buffers do Windows: com o PC carregado o Python as vezes atrasa um bloco;
+# com folga curta o Windows toca silencio no lugar ("pipocada" no microfone)
+LAT_ENTRADA = 0.04
+LAT_SAIDA = 0.04
+TRANSICAO = 240  # 5 ms de transicao suave quando o buffer pula ou falta audio
 GANHO_MAX_DB = 40
 N_ONDA = 2048  # amostras guardadas para o osciloscopio / espectro
 N_PONTOS = 150  # pontos enviados para o osciloscopio
@@ -118,6 +124,7 @@ class Buffer:
         self.r = 0
         self.w = 0
         self.cheio = 0
+        self.pulos = 0  # quantas vezes o atraso foi encurtado
         self.trava = threading.Lock()
 
     def escrever(self, x, limite, alvo):
@@ -133,8 +140,20 @@ class Buffer:
             self.w = fim % self.tam
             self.cheio += n
             if self.cheio > limite:  # descarta o mais antigo para voltar ao alvo
-                self.r = (self.r + self.cheio - alvo) % self.tam
-                self.cheio = alvo
+                novo_r = (self.r + self.cheio - alvo) % self.tam
+                k = min(TRANSICAO, alvo)  # emenda o trecho velho no novo sem estalo
+                rampa = np.linspace(0.0, 1.0, k, dtype=np.float32)
+                emenda = self._trecho(self.r, k) * (1 - rampa) + self._trecho(novo_r, k) * rampa
+                self._gravar(novo_r, emenda)
+                self.r, self.cheio = novo_r, alvo
+                self.pulos += 1
+
+    def _trecho(self, pos, n):
+        idx = (pos + np.arange(n)) % self.tam
+        return self.dados[idx]
+
+    def _gravar(self, pos, x):
+        self.dados[(pos + np.arange(len(x))) % self.tam] = x
 
     def ler(self, n):
         with self.trava:
@@ -158,13 +177,15 @@ class Saida:
     def __init__(self, dispositivo):
         self.buffer = Buffer(TAXA * 2)
         self._preparado = False
+        self._ultimo = 0.0  # ultima amostra tocada (para descer ate o silencio sem estalo)
+        self.faltas = 0  # quantas vezes faltou audio no buffer
         try:
             extra = sd.WasapiSettings(auto_convert=True)
         except Exception:
             extra = None
         self.stream = sd.OutputStream(
             device=dispositivo[0], channels=min(2, dispositivo[2]), samplerate=TAXA,
-            dtype="float32", latency="low", callback=self._cb, extra_settings=extra,
+            dtype="float32", latency=LAT_SAIDA, callback=self._cb, extra_settings=extra,
         )
         self.stream.start()
 
@@ -176,12 +197,24 @@ class Saida:
             if self.buffer.cheio < frames + TAXA * ALVO_MS // 1000:
                 outdata.fill(0)
                 return
+            bloco = self.buffer.ler(frames)
+            if bloco is None:
+                outdata.fill(0)
+                return
             self._preparado = True
-        bloco = self.buffer.ler(frames)
-        if bloco is None:  # faltou audio: toca silencio e reacumula
-            self._preparado = False
-            outdata.fill(0)
-            return
+            k = min(TRANSICAO, frames)  # volta do silencio subindo aos poucos
+            bloco[:k] *= np.linspace(0.0, 1.0, k, dtype=np.float32)
+        else:
+            bloco = self.buffer.ler(frames)
+            if bloco is None:  # faltou audio: toca o que sobrou, desce suave ate o silencio e reacumula
+                self._preparado = False
+                self.faltas += 1
+                resto = self.buffer.ler(min(self.buffer.cheio, frames)) if self.buffer.cheio else None
+                resto = resto if resto is not None else np.zeros(0, dtype=np.float32)
+                ultimo = float(resto[-1]) if len(resto) else self._ultimo
+                cauda = np.float32(ultimo) * np.linspace(1.0, 0.0, frames - len(resto), dtype=np.float32)
+                bloco = np.concatenate((resto, cauda))
+        self._ultimo = float(bloco[-1])
         outdata[:] = bloco[:, None]
 
     def fechar(self):
@@ -459,7 +492,7 @@ class Motor:
             self._cabo = Saida(saida)
             self._entrada = sd.InputStream(
                 device=entrada[0], channels=min(2, entrada[2]), samplerate=TAXA,
-                dtype="float32", latency="low", callback=self._cb_entrada,
+                dtype="float32", latency=LAT_ENTRADA, callback=self._cb_entrada,
                 extra_settings=extra,
             )
             self.ultimo_cb = time.monotonic()
@@ -1611,6 +1644,7 @@ class App:
             if self._hwnd():
                 break
             time.sleep(0.1)
+        gc.freeze()  # o que ja carregou nao entra mais nas faxinas da memoria (pausas menores)
         self._barra_titulo()
         self._vigiar_foco_mini()
         threading.Thread(target=self._icone_visivel_na_primeira_vez, daemon=True).start()
@@ -2063,6 +2097,21 @@ def chamar_copia_aberta():
         k.CloseHandle(evento)
 
 
+def prioridade_de_audio():
+    """O som passa por funcoes Python, que dividem a vez (GIL) com a tela e a leitura do Windows.
+    Com o PC carregado (jogo aberto), uma thread comum do app podia ficar sem processador
+    segurando essa vez, e o bloco de audio chegava atrasado. Prioridade alta (o app usa ~1% de
+    CPU, nao tira nada do jogo) e trocas de vez mais curtas resolvem isso."""
+    try:
+        k = ctypes.windll.kernel32
+        k.GetCurrentProcess.restype = wintypes.HANDLE
+        k.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k.SetPriorityClass(k.GetCurrentProcess(), 0x80)  # HIGH_PRIORITY_CLASS
+    except Exception:
+        pass
+    sys.setswitchinterval(0.001)
+
+
 def principal():
     na_bandeja = "--bandeja" in sys.argv
     for arg in sys.argv[1:]:  # reinicio para atualizar: espera a copia anterior fechar
@@ -2078,6 +2127,7 @@ def principal():
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("AmplificadorMic")
     except Exception:
         pass
+    prioridade_de_audio()
     nucleo = Nucleo()
     nucleo.chamar(nucleo.preparar)
     App(nucleo, na_bandeja).rodar()
